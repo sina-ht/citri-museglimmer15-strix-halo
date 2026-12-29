@@ -16,6 +16,18 @@ Greedy runs through `bin/citri-bench` at temperature 0 and top-k 1, in the defau
 
 DFlash2 round times on the summary prompt were 27.99 ms drafting and 135.58 ms verification; on the English prompt they were 25.32 ms drafting and 141.72 ms verification, and on the Python prompt 25.93 ms drafting and 143.11 ms verification. Verification at width 8 measured 136.86 ms with `diagnostics/muse-components ... verify`, while width 16 measured about 135.6 ms in the summary round. The Q8_0 target's `wide?` is true, so DFlash2 verifies up to sixteen rows; the new `muse_verify_rows16` and `muse_verify_rows_swiglu16` kernels run those rows. At near ties, greedy DFlash2's English continuation differed from ordinary greedy decoding because branches sum keys in another order; the Python and summary continuations matched ordinary greedy decoding.
 
+### llama.cpp Vulkan comparison
+
+The same Q8_0 target was also run through llama.cpp's Vulkan backend (`build/llama-vulkan/bin/llama-completion`, built by `rake reference` from `deps/llama.cpp`), with the same formatted prompts, 262,144-token context, greedy sampling and output limit. llama.cpp used batch 768 for the frozen prompts and batch 256 for the summary prompt, matching the engine's ordinary batch widths. Sequential runs:
+
+| Workload | Citri ordinary prefill / decode | llama.cpp Vulkan prefill / decode |
+| --- | ---: | ---: |
+| English frozen | 469.3 / 7.31 | 380.5 / 7.25 |
+| Python frozen | 470.8 / 7.35 | 375.8 / 7.31 |
+| Summary prompt | 288.9 / 7.63 | 226.5 / 7.70 |
+
+Citri's ordinary prefill was about 23-28% faster than llama.cpp Vulkan on these workloads; ordinary decode was within about 1%. Greedy continuations differed at near ties between the two engines, so the comparison is throughput-only. DFlash2 is not available through `bin/citri-bench llama`; the engine's DFlash2 decode rates above are not directly comparable to llama.cpp's ordinary decode.
+
 Prefill batch width comes from the context capacity: for Q8_0 contexts of 4096 tokens or more, ordinary prefill uses batch 768 and verifier prefill batch 512; contexts of 64 to 4095 tokens use ordinary batch 256 and verifier batch 512. Prompt remainders are coalesced into 256/512-token tails, so short prompts in a large context use the 256-token matrix panels (`muse_matrix_f16_256` and `muse_matrix_f16_swiglu256`). Measured matrix variants on Strix Halo:
 
 | Kernel | Tokens | Time | Rate |
