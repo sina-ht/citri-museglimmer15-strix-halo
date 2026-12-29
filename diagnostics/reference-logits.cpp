@@ -33,6 +33,11 @@ static bool capture_tensor(ggml_tensor *tensor, bool ask, void *opaque) {
     return capture.ok;
 }
 
+static bool supported_device(const char *device) {
+    return strstr(device, "7900 XTX") || strstr(device, "8060S") || strstr(device, "8050S") ||
+           strstr(device, "8040S") || strstr(device, "890M");
+}
+
 // Consume llama-debug's little-endian int32 token stream, emit one float32
 // vocabulary vector per token. Both local reference backends are little-endian.
 int main(int argc, char **argv) {
@@ -57,8 +62,8 @@ int main(int argc, char **argv) {
     if (std::getenv("CITRI_REFERENCE_VULKAN")) {
         ggml_backend_load_all();
         devices[0] = ggml_backend_dev_by_name("Vulkan0");
-        if (!devices[0] || !std::strstr(ggml_backend_dev_description(devices[0]), "7900 XTX")) {
-            std::fprintf(stderr, "reference requires an RX 7900 XTX as Vulkan0\n");
+        if (!devices[0] || !supported_device(ggml_backend_dev_description(devices[0]))) {
+            std::fprintf(stderr, "reference requires an RX 7900 XTX or Strix Halo RDNA 3.5 GPU as Vulkan0\n");
             return 1;
         }
         mp.devices = devices;

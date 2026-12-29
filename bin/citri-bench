@@ -15,6 +15,11 @@ end
 
 root = File.expand_path('..', __dir__)
 llama_bin = File.join(File.expand_path(ENV.fetch('LLAMA_BUILD', File.join(root, 'build/llama-vulkan'))), 'bin')
+
+def gpu_device_id
+  Dir.glob('/sys/class/drm/card[0-9]/device/device').first&.then { |path| File.read(path).strip }
+end
+
 options = { prompt: 'python' }
 parser = OptionParser.new do |o|
   o.banner = 'Usage: bin/citri-bench ordinary|dflash|llama [options], or bin/citri-bench memory [--cu-split | --wave32 --defer-neighbors]'
@@ -33,7 +38,7 @@ parser = OptionParser.new do |o|
   o.on('--profile MODE', %w[draft], "dflash: GPU timings of the twentieth round's draft and verification") { |v| options[:profile] = v }
   o.on('--batch N', Integer, "llama: llama.cpp's prompt batch width") { |v| options[:batch] = v }
   o.on('--label NAME', 'Save the output as NAME.txt and the log as NAME.log in build/iterate') { |v| options[:label] = v }
-  o.on('--vram', 'Sample the RX 7900 XTX board-wide VRAM counter during the run') { options[:vram] = true }
+  o.on('--vram', 'Sample the GPU sysfs VRAM counter during the run') { options[:vram] = true }
   o.on('--expect FILE', 'Require generated output to match FILE byte for byte (requires --label)') { |v| options[:expect] = File.expand_path(v) }
   o.on('-h', '--help') { puts o; exit }
 end
@@ -65,13 +70,13 @@ limit = options.fetch(:limit, 256)
 # The citri core is the installed gem, or the one on RUBYLIB.
 $LOAD_PATH.unshift(File.join(root, 'lib'))
 begin
-  require 'citri/engine/museglimmer15/rx7900xtx'
+  require 'citri/engine/museglimmer15/strixhalo'
   require 'citri/local_client'
 rescue LoadError => e
   abort "#{e.message} (gem install citri, or set RUBYLIB to the lib directory of a checkout of the citri core)"
 end
 abort 'citri 0.2.1 or later is required' unless Citri::PromptCache.method_defined?(:known_tokens)
-Muse = Citri::Engine::MuseGlimmer15::RX7900XTX
+Muse = Citri::Engine::MuseGlimmer15::StrixHalo
 options[:model] ||= Muse::Models.resolve(Muse::Models::DEFAULT, false, false, nil).first
 draft = options.fetch(:draft, File.join(File.dirname(options[:model]), "dflash-#{File.basename(options[:model])}")) if mode == 'dflash'
 
@@ -92,10 +97,9 @@ if options[:expect] && [base+'.txt',base+'.log'].any? { |f| File.exist?(f) && Fi
   abort 'Choose a different label to preserve the expected output file'
 end
 if options[:vram]
-  card = Dir.glob('/sys/class/drm/card*/device/device').find do |path|
-    path.match?(%r{/card[0-9]+/device/device$}) && File.read(path).strip == '0x744c'
-  end
-  abort 'RX 7900 XTX VRAM counter unavailable' unless card
+  id = gpu_device_id
+  abort 'GPU VRAM counter unavailable' unless %w[0x744c 0x1586].include?(id)
+  card = Dir.glob('/sys/class/drm/card[0-9]/device/device').find { |path| File.read(path).strip == id }
   counter = File.join(File.dirname(card),'mem_info_vram_used')
   total = Integer(File.read(File.join(File.dirname(card),'mem_info_vram_total')))
   baseline = peak = Integer(File.read(counter))
@@ -108,7 +112,7 @@ if options[:vram]
   at_exit do
     sampler.kill.join
     gib = 1024.0**3
-    warn 'RX 7900 XTX board VRAM, sampled every 50 ms: %.3f GiB baseline, %.3f GiB peak, %.3f GiB increase, %.3f GiB total' %
+    warn 'GPU VRAM, sampled every 50 ms: %.3f GiB baseline, %.3f GiB peak, %.3f GiB increase, %.3f GiB total' %
       [baseline/gib,peak/gib,(peak-baseline)/gib,total/gib]
   end
 end
@@ -131,8 +135,10 @@ if mode == 'llama'
     args.concat(['--top-p', options[:top_p].to_s]) if options[:top_p]
     args.concat(['--top-k', options[:top_k].to_s]) if options[:top_k]
     args.concat(['-b',options[:batch].to_s,'-ub',options[:batch].to_s]) if options[:batch]
-    # llama.cpp uses its own Vulkan device selection.
-    system({'MESA_VK_DEVICE_SELECT' => '1002:744c!'}, *args, **(base ? {out: base+'.txt', err: base+'.log'} : {}))
+    # llama.cpp uses its own Vulkan device selection; match the local card.
+    id = gpu_device_id
+    select = ENV['MESA_VK_DEVICE_SELECT'] || (id ? "1002:#{id.delete_prefix('0x')}!" : '1002:744c!')
+    system({'MESA_VK_DEVICE_SELECT' => select}, *args, **(base ? {out: base+'.txt', err: base+'.log'} : {}))
   end
   abort "Benchmark failed.#{" See #{base}.log" if base}" unless ok
   File.foreach(base+'.log', mode: 'rb') { |line| puts line if line.include?('eval time =') } if base
