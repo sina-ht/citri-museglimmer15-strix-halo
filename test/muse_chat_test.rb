@@ -203,6 +203,41 @@ class MuseChatTest < Minitest::Test
     end
   end
 
+  def test_progress_report_lines_and_return_progress
+    server = Citri::Engine::MuseGlimmer15::StrixHalo.allocate
+    {context_size: 4096, model_id: 'muse', template_kwargs: {'reasoning_effort'=>'low'}, default_seed: 1, sampling_options: {}, specials: [],
+     message_start: START, message_body: BODY, message_end: ENDING, draft: nil, parallel: 1, tolerant_tool_calls: false, progress_report: true}.each do |k, v|
+      server.instance_variable_set(:"@#{k}", v)
+    end
+    model = Struct.new(:metadata).new({'general.sampling.temp'=>1.0})
+    server.instance_variable_set(:@model, model)
+    cache = Object.new
+    generate = lambda do |ids, limit, timings:, **, &emit|
+      timings.start_prompt(ids.size, 0)
+      timings.finish_prompt
+      [0, BODY, 1, ENDING].each(&emit)
+    end
+    cache.define_singleton_method(:generate, generate)
+    cache.define_singleton_method(:known_tokens) { |text| [[], 0] }
+    server.instance_variable_set(:@cache, cache)
+    env = Rack::MockRequest.env_for('/v1/chat/completions', method: 'POST', 'CONTENT_TYPE' => 'application/json',
+                                    input: JSON.generate(messages: [{role: 'user', content: 'Hi'}], max_completion_tokens: 2,
+                                                        stream: true, stream_options: {include_usage: true}, return_progress: true))
+    io = StringIO.new
+    _, log = capture_io do
+      Citri::Engine::MuseGlimmer15::StrixHalo::Vocab.stub(:tokens, [11, 12]) do
+        Citri::Engine::MuseGlimmer15::StrixHalo::Vocab.stub(:piece, ->(_, i) { PIECES[i] || [' to=self', 'think'].fetch(i) }) do
+          _, _, body = server.call(env)
+          body.call(io)
+        end
+      end
+    end
+    frames = io.string.split("\n\n").map { |line| line.delete_prefix('data: ') }
+    assert frames.any? { |f| f != '[DONE]' && JSON.parse(f).key?('prompt_progress') }
+    assert_match(/prompt processing, n_tokens =/, log)
+    assert_match(/n_gen =/, log)
+  end
+
   # A tokenizer of bytes, with a token before the text.
   BYTES = ->(_, text, add, _) { add ? [500, *text.bytes] : text.bytes }
 

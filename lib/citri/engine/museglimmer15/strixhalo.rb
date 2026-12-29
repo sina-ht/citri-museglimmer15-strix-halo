@@ -31,6 +31,7 @@ class Citri::Engine::MuseGlimmer15::StrixHalo
       '--presence-penalty N' => 'Presence penalty for recent tokens (default 0)',
       '--repetition-penalty N' => 'Repetition penalty for recent tokens (default 1)',
       '--enable-tolerant-tool-calls' => 'Rescue broken function calls where possible (default: return them as text)',
+      '--enable-progress-report' => 'Report prompt processing and decoding progress to stderr (llama-server style, default off)',
       '--parallel N' => 'Requests that take turns; more wait (default 1)',
       '--gpu-sessions N' => 'Sessions kept in GPU memory (default: as many as fit beside the image encoder)',
       '--cache-sessions N' => 'Deprecated, has no effect: --cache-size alone limits the prompt cache',
@@ -48,13 +49,15 @@ class Citri::Engine::MuseGlimmer15::StrixHalo
   def initialize(model: Models::DEFAULT, context_size: nil, gpu: nil, draft: nil, vision: nil, mmproj: nil, model_id: nil, max_output_tokens: nil, seed: nil,
                  reasoning: MuseSampling::DEFAULT_EFFORT, chat_template_kwargs: {}, temperature: nil, reasoning_temperature: nil, top_p: nil, top_k: nil,
                  min_p: nil, presence_penalty: nil, repetition_penalty: nil, parallel: 1, gpu_sessions: nil, cache_sessions: nil, cache_storage: :ram, cache_size: 4096,
-                 tolerant_tool_calls: false, recode: nil, share_drafter: false)
+                 tolerant_tool_calls: false, progress_report: false, recode: nil, share_drafter: false)
     explicit = !context_size.nil?
     @context_size = integer('context-size', context_size) if explicit
     raise ArgumentError, 'draft must be a file, enabled or disabled' unless [nil, true, false].include?(draft) || draft.is_a?(String)
     raise ArgumentError, 'vision must be enabled or disabled' unless [nil, true, false].include?(vision)
     raise ArgumentError, 'tolerant-tool-calls must be enabled or disabled' unless [true, false].include?(tolerant_tool_calls)
     @tolerant_tool_calls = tolerant_tool_calls
+    raise ArgumentError, 'progress-report must be enabled or disabled' unless [true, false].include?(progress_report)
+    @progress_report = progress_report
     raise ArgumentError, 'recode must be enabled or disabled' unless [nil, true, false].include?(recode)
     model, draft, mmproj, recode = Models.resolve(model, draft, vision, mmproj, recode)
     gpu_index = integer('gpu', gpu) if gpu
@@ -227,6 +230,17 @@ class Citri::Engine::MuseGlimmer15::StrixHalo
     call_bytes = nil
     call_recipient = nil
     calls = 0
+    decode_start_time = nil
+    decode_last_report_time = nil
+    decode_last_report_n = 0
+    if @progress_report
+      previous = timings.on_progress
+      timings.on_progress = lambda do |fields|
+        previous&.call(fields)
+        report_progress(fields)
+        decode_start_time = clock if fields[:processed] == fields[:total]
+      end
+    end
     text = proc { |field| Output.new(stops) { |s| yield field, s } }
     output = text.call(:content) unless conversation
     finish = lambda do
@@ -266,6 +280,20 @@ class Citri::Engine::MuseGlimmer15::StrixHalo
       @cache.generate(ids, limit, sampling: prepared.sampling, seed: request.seed, reuse: request.reuse, system_end: system_end,
                       text: prepared.text, offset: prepared.offset, timings: timings) do |id|
         timings.record_token
+        if @progress_report
+          now = clock
+          decode_start_time ||= now
+          interval = decode_last_report_time ? now - decode_last_report_time : now - decode_start_time
+          if interval >= 3000.0
+            stats = timings.to_h
+            window_ms = decode_last_report_time ? now - decode_last_report_time : now - decode_start_time
+            window_steps = decode_last_report_time ? timings.predicted_n - decode_last_report_n : timings.predicted_n
+            tg_3s = window_ms.positive? ? 1000.0 * window_steps / window_ms : 0.0
+            warn format("n_gen = %6d, tg = %6.2f t/s, tg_3s = %6.2f t/s", timings.predicted_n, stats[:predicted_per_second], tg_3s)
+            decode_last_report_time = now
+            decode_last_report_n = timings.predicted_n
+          end
+        end
         if conversation && id == @message_body && header
           recipient = header.force_encoding('UTF-8').scrub[/\bto=(\S+)/, 1] || 'user'
           header = nil
@@ -295,10 +323,33 @@ class Citri::Engine::MuseGlimmer15::StrixHalo
         'stop'
       end
     end }
+    if @progress_report && timings.predicted_n > 0
+      now = clock
+      decode_start_time ||= now
+      decode_ms = now - decode_start_time
+      tg = decode_ms.positive? ? 1000.0 * [timings.predicted_n - 1, 0].max / decode_ms : 0.0
+      window_ms = decode_last_report_time ? now - decode_last_report_time : decode_ms
+      window_steps = decode_last_report_time ? timings.predicted_n - decode_last_report_n : timings.predicted_n
+      tg_3s = window_ms.positive? ? 1000.0 * window_steps / window_ms : 0.0
+      warn format("n_gen = %6d, tg = %6.2f t/s, tg_3s = %6.2f t/s", timings.predicted_n, tg, tg_3s)
+    end
     reason
   end
 
   private
+
+  def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC, :float_millisecond)
+
+  def report_progress(fields)
+    fresh = fields[:processed] - fields[:cache]
+    return unless fresh.positive?
+    total = fields[:total]
+    progress = total.positive? ? fields[:processed].to_f / total : 0.0
+    seconds = fields[:time_ms] / 1000.0
+    tokens_per_second = fields[:time_ms].positive? ? 1000.0 * fresh / fields[:time_ms] : 0.0
+    warn format("prompt processing, n_tokens = %6d, progress = %.2f, t = %6.2f s / %.2f tokens per second",
+                fresh, progress, seconds, tokens_per_second)
+  end
 
   def integer(name, value)
     value.is_a?(Integer) ? value : Integer(value, 10)
@@ -326,5 +377,62 @@ class Citri::Engine::MuseGlimmer15::StrixHalo
   def with_images_of(prepared, &generation)
     return yield unless @images
     @images.with(prepared.images, &generation)
+  end
+
+  # Wrap the OpenAI stream response so progress-report stderr lines and SSE
+  # return_progress can both be emitted.
+  def stream_response(base, chat, include_usage, live_timings, generate, progress, report)
+    body = proc do |stream|
+      queue = Queue.new
+      gone = false
+      writer = Thread.new do
+        while (data = queue.pop(timeout: Citri::OpenAI::KEEPALIVE_SECONDS) || ": keepalive\n\n") != :end
+          stream.write(data)
+        end
+      rescue SystemCallError, IOError
+        gone = true
+      end
+      write = lambda do |data|
+        raise Citri::Cancelled if gone
+        queue << data
+      end
+      send_event = ->(obj) { write.call("data: #{JSON.generate(obj)}\n\n") }
+      chunk = lambda do |field, value, finish, stats = nil|
+        choice = chat ? {delta: field ? {field=>value} : {}} : {text: value || ''}
+        event = base.merge(choices: [choice.merge(index: 0, finish_reason: finish)])
+        event[:timings] = stats if stats
+        send_event.call(event)
+      end
+      chunk.call(:role, 'assistant', nil) if chat
+      previous = progress.on_progress
+      progress.on_progress = lambda do |fields|
+        previous&.call(fields)
+        raise Citri::Cancelled if gone
+        if report
+          choice = chat ? {delta: {}} : {text: ''}
+          send_event.call(base.merge(choices: [choice.merge(index: 0, finish_reason: nil)], prompt_progress: fields))
+        end
+      end
+      begin
+        reason, usage, stats = generate.call { |field,value| chunk.call(field, value, nil, live_timings && live_timings.to_h) }
+      rescue Citri::Cancelled
+        raise
+      rescue StandardError => e
+        warn "citri: #{e.full_message}"
+        send_event.call(error: {type: 'server_error', message: 'Inference failed'})
+        write.call("data: [DONE]\n\n")
+        next
+      end
+      chunk.call(nil,nil,reason,stats)
+      send_event.call(base.merge(choices: [], usage: usage, timings: stats)) if include_usage
+      write.call("data: [DONE]\n\n")
+    rescue Citri::Cancelled
+      # The client closed the stream.
+    ensure
+      queue&.push(:end)
+      writer&.join
+      stream.close rescue nil
+    end
+    [200, {'content-type' => 'text/event-stream', 'cache-control' => 'no-cache'}, body]
   end
 end
