@@ -6,7 +6,7 @@ Gem::Specification.new do |s|
   s.summary = 'Citri engine for Muse Glimmer 1.5 on Strix Halo (Vulkan, RDNA 3.5)'
   s.description = 'Installing builds the engine: it fetches the pinned llama.cpp commit and needs Git, CMake, ' \
                   'C and C++ compilers with OpenMP, Vulkan headers and loader, and glslc.'
-  s.authors = ['Kazuho Oku']
+  s.authors = ['Hiroshi Takekawa']
   s.license = 'MIT'
   s.homepage = 'https://github.com/sina-ht/citri-museglimmer15-strix-halo'
   s.metadata = {'source_code_uri' => 'https://github.com/sina-ht/citri-museglimmer15-strix-halo'}
