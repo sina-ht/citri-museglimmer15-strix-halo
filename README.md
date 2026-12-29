@@ -45,6 +45,7 @@ The main options are:
 - `--disable-draft`, `--disable-vision`: run without speculative decoding or image input.
 - `--chat-template-kwargs JSON`: set variables of the model's chat template; a request's `chat_template_kwargs` override them. For example, the system message starts with today's date, so a conversation is read again from its beginning after midnight; `'{"current_date":""}'` leaves the date out.
 - `--enable-tolerant-tool-calls`: rescue broken function calls where possible, if they sometimes come back as text.
+- `--enable-progress-report`: emit llama-server-style prompt-processing and decoding progress lines to stderr (`prompt processing, n_tokens = ...` and `n_gen = ..., tg = ..., tg_3s = ...`). SSE `return_progress` remains independent.
 
 `citri --engine MuseGlimmer15/StrixHalo --help` lists all options.
 
