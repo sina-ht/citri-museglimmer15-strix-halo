@@ -1,16 +1,61 @@
-# Citri with Muse Glimmer 1.5 on the RX 7900 XTX
+# Citri with Muse Glimmer 1.5 on Strix Halo
 
-These measurements were taken on the `muse-glimmer` branch, from which this engine repository was split, on one Radeon RX 7900 XTX (24 GB) with Meta's Muse Glimmer 1.5 30B in INT4 (`Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`, 15.69 GB), its DFlash2 drafter (`dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`) and its vision projector (`mmproj-Muse-Glimmer-1.5-30B-INT4.gguf`), with Mesa 25.2.8 (RADV, Ubuntu 24.04's package), glslc from shaderc 2023.8 and Linux 6.11 (see "Mesa versions" below for newer Mesa). The model's own data types run throughout: int8 activations with one scale per token, INT4 weights with one scale and offset per 256, BF16 sliding-window K/V and 4-bit full-attention K/V.
+This document records the current Strix Halo engine measurements and retains the RX 7900 XTX INT4 measurements below as historical reference from the earlier `MuseGlimmer15/RX7900XTX` engine. The current repository is `MuseGlimmer15/StrixHalo`.
+
+## Strix Halo measurements
+
+Measured on an AMD Radeon 8060S Graphics (RADV STRIX_HALO, Mesa 26.2.4, Linux 6.x) with the local Q8_0 target `Muse-Glimmer-1.5-30B-Uncensored-Q8_0.gguf` (28 GB), the Q8_0 DFlash2 drafter `dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf` (2.8 GB), and the BF16 vision projector `mmproj-Muse-Glimmer-1.5-30B-Uncensored-BF16.gguf` (3.6 GB). The target runs Q8_0 weights, int8 activations with one scale per token, BF16 sliding-window K/V and 4-bit full-attention K/V. The device-local heap is about 74 GiB; RADV exposes `maxMemoryAllocationSize` 4 GiB - 4 bytes (`0xfffffffc`) and a 32-bit storage-buffer range.
+
+Greedy runs through `bin/citri-bench` at temperature 0 and top-k 1, in the default 262,144-token window. Prefill is prompt evaluation; decode excludes the first token. The frozen English prompt is Strata's trial-zero prompt formatted as one user turn at reasoning strength 8 (59,253 Muse Glimmer tokens); the frozen Python prompt is Strata's trial-zero code prompt (59,256 tokens). The summary prompt is `examples/summary-prompt.txt` (260 tokens). Runs were sequential.
+
+| Workload | Prefill | Decode | Prefill (DFlash2) | Decode (DFlash2) | DFlash2 rounds / accepted / emitted per round |
+| --- | ---: | ---: | ---: | ---: | --- |
+| English frozen | 469.3 | 7.31 | 449.9 | 46.72 | 8 / 65 of 96 / 7.875 |
+| Python frozen | 470.8 | 7.35 | 450.1 | 41.16 | 9 / 67 of 111 / 7.000 |
+| Summary prompt | 288.9 | 7.63 | 277.8 | 76.38 | 5 / 63 of 75 / 12.600 |
+
+DFlash2 round times on the summary prompt were 27.99 ms drafting and 135.58 ms verification; on the English prompt they were 25.32 ms drafting and 141.72 ms verification, and on the Python prompt 25.93 ms drafting and 143.11 ms verification. Verification at width 8 measured 136.86 ms with `diagnostics/muse-components ... verify`, while width 16 measured about 135.6 ms in the summary round. The Q8_0 target's `wide?` is true, so DFlash2 verifies up to sixteen rows; the new `muse_verify_rows16` and `muse_verify_rows_swiglu16` kernels run those rows. At near ties, greedy DFlash2's English continuation differed from ordinary greedy decoding because branches sum keys in another order; the Python and summary continuations matched ordinary greedy decoding.
+
+Prefill batch width comes from the context capacity: for Q8_0 contexts of 4096 tokens or more, ordinary prefill uses batch 768 and verifier prefill batch 512; contexts of 64 to 4095 tokens use ordinary batch 256 and verifier batch 512. Prompt remainders are coalesced into 256/512-token tails, so short prompts in a large context use the 256-token matrix panels (`muse_matrix_f16_256` and `muse_matrix_f16_swiglu256`). Measured matrix variants on Strix Halo:
+
+| Kernel | Tokens | Time | Rate |
+| --- | ---: | ---: | ---: |
+| `muse_matrix_f16` | 128 | 6.315 ms | 21.6 T ops/s |
+| `muse_matrix_f16_256` | 256 | 4.443 ms | 30.6 T ops/s |
+| `muse_matrix_f16_swiglu` | 128 | 13.487 ms | 20.2 T ops/s |
+| `muse_matrix_f16_swiglu256` | 256 | 8.621 ms | 31.6 T ops/s |
+
+`diagnostics/bench-matrix-peak` measured 52.3 T ops/s for FP16 and 53.6 T ops/s for int8 matrix instructions on this GPU.
+
+The 52 layers are split into 13 groups of four layers because each group arena must stay under the 4 GiB allocation limit: body arenas are about 2.25-2.28 GiB each, the output head about 1.38 GiB, and the drafter arena about 2.9 GiB. With the drafter, one session's GPU span is about 1.19 GiB and the mapped-arena staging peak is about 2.9 GiB; the default plan holds 33 sessions (37 without the drafter). `SessionSlots` allocates one sparse region per graph, and session planning subtracts the staging peak and caps slots by `Compute.max_allocation_size`.
+
+Reproduction commands for the local Q8_0 files:
+
+```sh
+RUBYLIB=../citri/lib bin/citri-bench ordinary \
+  --model /usr/src/LLM/models/Muse-Glimmer-1.5-30B-Uncensored/Muse-Glimmer-1.5-30B-Uncensored-Q8_0.gguf \
+  --prompt english --limit 64 --context-size 262144 --temperature 0 --top-k 1
+RUBYLIB=../citri/lib bin/citri-bench dflash \
+  --model /usr/src/LLM/models/Muse-Glimmer-1.5-30B-Uncensored/Muse-Glimmer-1.5-30B-Uncensored-Q8_0.gguf \
+  --draft /usr/src/LLM/models/Muse-Glimmer-1.5-30B-Uncensored/dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf \
+  --prompt english --limit 64 --context-size 262144 --temperature 0 --top-k 1
+```
+
+Run GPU benchmark scripts sequentially. Parallel GPU runs caused Vulkan out-of-device-memory failures on this machine. Replace `--prompt english` with `--prompt python` to reproduce the Python row.
 
 ## Build and use
 
 Build with `rake`, and `rake diagnostics` for the benchmark tools. The pinned llama.cpp checkout merges upstream for the `muse-glimmer-1.5` projector type, while keeping its memory-mapped projector weights. The `citri` command comes from the core repository, checked out next to this one (see the README).
 
+The engine runs Meta's INT4 preset (`meta:int4`) or a local GGUF, including Q8_0 targets and Q8_0/BF16 DFlash2 drafters. The Strix Halo measurements above used the local Q8_0 target and drafter; the RX 7900 XTX reference sections below used the INT4 checkpoint.
+
 ```sh
-../citri/bin/citri -I lib -e MuseGlimmer15/RX7900XTX -m Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf \
+../citri/bin/citri -I lib -e MuseGlimmer15/StrixHalo -m Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf \
   --draft dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf < prompt.txt
-../citri/bin/citri -I lib -e MuseGlimmer15/RX7900XTX --listen 127.0.0.1:8080 -m Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf \
+../citri/bin/citri -I lib -e MuseGlimmer15/StrixHalo --listen 127.0.0.1:8080 -m Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf \
   --draft dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf --mmproj mmproj-Muse-Glimmer-1.5-30B-INT4.gguf
+../citri/bin/citri -I lib -e MuseGlimmer15/StrixHalo -m Muse-Glimmer-1.5-30B-Uncensored-Q8_0.gguf \
+  --draft dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf < prompt.txt
 ```
 
 `bin/citri-bench` times one completion through the engine that the server runs. It uses the installed `citri` gem, or a checkout of the core with `RUBYLIB=../citri/lib`.
@@ -22,9 +67,11 @@ Build with `rake`, and `rake diagnostics` for the benchmark tools. The pinned ll
 - With `--mmproj`, an image part becomes its embeddings between `<|image_start|>` and `<|image_end|>`, as llama.cpp's mtmd places Muse Glimmer images, at consecutive positions.
 - The Qwen4 adapters (`--langfix`, `--looped`) are not part of this engine. Adaptive DFlash2 verification (`--dflash2-adaptive`) is not offered: verification costs nearly the same at every width (21.7 ms for one row, 24.0 ms for eight at 2,000 positions), and on the six prompts below it moved the average from 136.2 to 137.7 tokens/s while changing every output.
 
+The sections below are the RX 7900 XTX INT4 reference measurements from the earlier `MuseGlimmer15/RX7900XTX` engine. They are retained for comparison; the current engine is `MuseGlimmer15/StrixHalo`.
+
 ## Strata's frozen prompts
 
-The README's figures: each fresh process read one of Strata's frozen 65,024-token trial-zero prompts (English and code, 59,253 and 59,256 tokens with Muse Glimmer's tokenizer) once, as one user turn at reasoning strength 8, the lowest Muse Glimmer has, in the default 262,144-token window. It then generated 256 tokens from there at temperature 1 (with the GGUF's top-p 0.95 and top-k 64) for each of several seeds: 20 with DFlash2 and 3 without. Prefill is the prompt evaluation; decode excludes the first token, and is the mean of the runs' rates with their standard deviation. Every run found the prompt's three secret codes.
+The historical RX 7900 XTX reference figures: each fresh process read one of Strata's frozen 65,024-token trial-zero prompts (English and code, 59,253 and 59,256 tokens with Muse Glimmer's tokenizer) once, as one user turn at reasoning strength 8, the lowest Muse Glimmer has, in the default 262,144-token window. It then generated 256 tokens from there at temperature 1 (with the GGUF's top-p 0.95 and top-k 64) for each of several seeds: 20 with DFlash2 and 3 without. Prefill is the prompt evaluation; decode excludes the first token, and is the mean of the runs' rates with their standard deviation. Every run found the prompt's three secret codes.
 
 | Workload | Prefill | Decode | Prefill (DFlash2) | Decode (DFlash2) | Tokens per round |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -467,7 +514,7 @@ With the strips, the 128-row tile was still the slower there (1,234, 1,288 and 1
 
 ## Read rates on the RX 7900 XTX
 
-`bin/citri-bench memory` (see "Lane and stride measurements" in the Qwen4/RX7900XTX engine's benchmark.md) times one dispatch together with its submission and readback. Re-measured on 2026-12-19, its sequential vec4 layout gave 734.8 to 738.7 GB/s over four wave64 runs:
+`bin/citri-bench memory` (see "Lane and stride measurements" in the Qwen4/RX7900XTX reference engine's benchmark.md) times one dispatch together with its submission and readback. Re-measured on 2026-12-19, its sequential vec4 layout gave 734.8 to 738.7 GB/s over four wave64 runs:
 
 | Access pattern | Default wave64, GB/s | Requested wave32, GB/s |
 |---|---:|---:|
