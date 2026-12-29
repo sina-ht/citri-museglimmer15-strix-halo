@@ -172,10 +172,9 @@ static VkResult check_budget(Compute *c, uint32_t type, VkDeviceSize size) {
     return budget.heapUsage[heap] + size > limit ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
 }
 
-// CPU-written arenas and readback spans live in system memory: the arena is
-// copied to device memory by citri_upload, so staging it in VRAM would hold a
-// second copy there while it loads, and the CPU writes cached memory faster.
-static VkResult create_mapped_buffer(Compute *c,uint32_t bytes) {
+// The resident buffer handles GPU arithmetic; readback spans also carry tens
+// of KiB of features per accepted token back to the CPU.
+static VkResult create_mapped_buffer(Compute *c,uint32_t bytes,int transfer) {
     VkResult rc;
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes,
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
@@ -192,7 +191,7 @@ static VkResult create_mapped_buffer(Compute *c,uint32_t bytes) {
         if (!(req.memoryTypeBits & (1u<<j)) || (properties & flags)!=flags) continue;
         int local=(properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)!=0;
         int cached=(properties & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)!=0;
-        int score=2*cached + !local;
+        int score=transfer ? 2*cached + !local : local;
         if (score>best) { i=j; best=score; }
     }
     if (i == mem.memoryTypeCount) { rc = VK_ERROR_FEATURE_NOT_PRESENT; goto fail; }
@@ -208,18 +207,21 @@ fail:
 }
 
 /* Citri's matrix kernels are written for the RDNA3 fragment layout (RDNA4
- * lays fragments out differently, #5). Product names identify RDNA3 under any
- * driver; RADV also names the chip (NAVI3x, or GFX11xx for integrated GPUs). */
+ * lays fragments out differently, #5). RDNA 3.5 (gfx115x) keeps the layout.
+ * Product names identify RDNA3 and 3.5 under any driver; RADV also names the
+ * chip (NAVI3x, or GFX11xx for integrated GPUs). */
 static int rdna3(const VkPhysicalDeviceProperties *props) {
-    static const char *const names[] = {"RX 7", "PRO W7", "NAVI3", "GFX11"};
+    static const char *const names[] = {"RX 7", "PRO W7", "NAVI3", "GFX11",
+                                        "8060S", "8050S", "8040S", "890M"};
     if (props->vendorID != 0x1002) return 0;
     for (size_t i = 0; i < sizeof(names)/sizeof(*names); ++i)
         if (strstr(props->deviceName, names[i])) return 1;
     return 0;
 }
 
-/* The GPU at index, or else the most preferred RDNA3 Radeon: an RX 7900 XTX
- * (the target), then another discrete GPU, then an integrated one. */
+/* The GPU at index, or else the most preferred RDNA3 Radeon: a Strix Halo
+ * integrated GPU (8060S/8050S/8040S/890M) first, then an RX 7900 XTX, then
+ * another discrete GPU, then another integrated one. */
 static VkResult select_gpu(VkInstance instance, int index, VkPhysicalDevice *gpu,
                            VkPhysicalDeviceProperties *props, char *error) {
     uint32_t count = 0;
@@ -229,7 +231,7 @@ static VkResult select_gpu(VkInstance instance, int index, VkPhysicalDevice *gpu
     if (!devices) return VK_ERROR_OUT_OF_HOST_MEMORY;
     rc = vkEnumeratePhysicalDevices(instance, &count, devices);
     if (rc != VK_SUCCESS && rc != VK_INCOMPLETE) { free(devices); return rc; }
-    int best = -1, best_rank = 3;
+    int best = -1, best_rank = 4;
     for (uint32_t i = 0; i < count; ++i) {
         if (index >= 0 && i != (uint32_t)index) continue;
         VkPhysicalDeviceProperties p;
@@ -240,7 +242,9 @@ static VkResult select_gpu(VkInstance instance, int index, VkPhysicalDevice *gpu
                          "Vulkan GPU %u is %s. Citri requires an RDNA3 Radeon.", i, p.deviceName);
             continue;
         }
-        int rank = strstr(p.deviceName, "7900 XTX") ? 0 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 1 : 2;
+        int strix = strstr(p.deviceName, "8060S") || strstr(p.deviceName, "8050S") ||
+                    strstr(p.deviceName, "8040S") || strstr(p.deviceName, "890M");
+        int rank = strix ? 0 : strstr(p.deviceName, "7900 XTX") ? 1 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 3;
         if (rank < best_rank) { best = (int)i; best_rank = rank; *props = p; }
     }
     if (best >= 0) {
@@ -286,6 +290,25 @@ int citri_vram_available(int gpu_index, uint64_t *bytes, char error[VK_MAX_PHYSI
     }
     vkDestroyInstance(instance, NULL);
     return rc;
+}
+
+uint64_t citri_max_memory_allocation_size(int gpu_index) {
+    uint64_t bytes = 0;
+    VkInstance instance;
+    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_3};
+    VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
+    if (vkCreateInstance(&info, NULL, &instance) != VK_SUCCESS) return 0;
+    VkPhysicalDevice gpu;
+    VkPhysicalDeviceProperties props;
+    char error[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 128];
+    if (select_gpu(instance, gpu_index, &gpu, &props, error) == VK_SUCCESS) {
+        VkPhysicalDeviceVulkan11Properties v11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
+        VkPhysicalDeviceProperties2 props2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &v11};
+        vkGetPhysicalDeviceProperties2(gpu, &props2);
+        bytes = v11.maxMemoryAllocationSize;
+    }
+    vkDestroyInstance(instance, NULL);
+    return bytes;
 }
 
 int citri_create(Compute **out, uint32_t bytes, const uint32_t *code, size_t length, Compute *parent, int gpu_index, char device_error[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 128], int profile_decode, uint32_t host_table_bytes, uint32_t shared_buffers, uint32_t workspace_bytes) {
@@ -376,7 +399,7 @@ int citri_create(Compute **out, uint32_t bytes, const uint32_t *code, size_t len
     }
     c->family = family;
     if (bytes > props.limits.maxStorageBufferRange) { rc = VK_ERROR_FEATURE_NOT_PRESENT; goto fail; }
-    CHECK(create_mapped_buffer(c,bytes));
+    CHECK(create_mapped_buffer(c,bytes,0));
     if (shared_buffers>6) { rc=VK_ERROR_INITIALIZATION_FAILED; goto fail; }
     uint32_t bindings = c->bindings = (host_table_bytes ? 2 : 1) + shared_buffers;
     VkDescriptorSetLayoutBinding binding[8];
@@ -952,7 +975,7 @@ int citri_compact_staging(Compute *c,const uint64_t *ranges,uint32_t count) {
     c->buffer=VK_NULL_HANDLE;
     c->memory=VK_NULL_HANDLE;
     c->mapped=NULL;
-    VkResult rc=create_mapped_buffer(c,bytes+c->host_table_bytes);
+    VkResult rc=create_mapped_buffer(c,bytes+c->host_table_bytes,1);
     if (rc==VK_SUCCESS)
         for (uint32_t i=0;i<count;i++)
             if (!(spans[i].device>>32))

@@ -1,7 +1,7 @@
 require_relative 'base'
 require_relative 'native'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   module Compute
     # The server owns these resources across requests. Release children before their device.
     class Lifetime
@@ -78,8 +78,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       raise "Vulkan returned #{status}" unless status.zero?
     end
 
+    # RADV's maxMemoryAllocationSize on Strix Halo is 4 GiB - 4 bytes; the
+    # storage-buffer range is 2^32 - 1.
+    MAX_ARENA_BYTES = 0xfffffffc
+
     def self.open(bytes, shader, parent: nil, gpu_index: nil, profile_decode: false, host_table_bytes: 0, shared_buffers: 0, workspace_bytes: 0, lifetime: nil)
-      raise RangeError unless bytes.between?(1, 2**32 - 1)
+      raise RangeError unless bytes.between?(1, MAX_ARENA_BYTES)
       handle = create(bytes, File.binread(shader), parent, profile_decode ? 1 : 0, host_table_bytes, shared_buffers, workspace_bytes, gpu_index)
       lifetime&.defer { free(handle) }
       begin

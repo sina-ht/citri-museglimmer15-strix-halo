@@ -8,17 +8,17 @@ build:
 LLAMA_SRC = deps/llama.cpp
 all: build/iq-tables.bin
 
-build/iq-tables: ext/citri/engine/museglimmer15/rx7900xtx/iq-tables.c $(LLAMA_SRC)/ggml/src/ggml-common.h | build
+build/iq-tables: ext/citri/engine/museglimmer15/strixhalo/iq-tables.c $(LLAMA_SRC)/ggml/src/ggml-common.h | build
 	$(CC) $(CFLAGS) -I$(LLAMA_SRC)/ggml/src $< -o $@
 
 build/iq-tables.bin: build/iq-tables
 	$< > $@
 
-# The kernels Muse Glimmer loads (see lib/citri/engine/museglimmer15/rx7900xtx).
+# The kernels Muse Glimmer loads (see lib/citri/engine/museglimmer15/strixhalo).
 SHADERS = decode_muse decode_muse_prompt dflash2_top16 muse_attention muse_attention_prompt muse_features \
-    muse_expand_codes muse_matrix_f16 muse_matrix_f16_swiglu muse_matrix_int8 muse_matrix_swiglu muse_move_rows muse_norm muse_norm_scalar muse_prompt_attention muse_prompt_attention4 \
-    muse_prompt_attention_full muse_prompt_attention_full_short muse_rows1 muse_rows2 muse_rows4 muse_rows8 muse_rows_swiglu1 muse_rows_swiglu2 muse_rows_swiglu4 muse_rows_swiglu8 muse_selector muse_verify_f16 muse_verify_int8 \
-    muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_verify_rows_swiglu2 muse_verify_rows_swiglu4 muse_verify_rows_swiglu8 \
+    muse_expand_codes muse_matrix_f16 muse_matrix_f16_swiglu muse_matrix_f16_256 muse_matrix_f16_swiglu256 muse_matrix_int8 muse_matrix_swiglu muse_move_rows muse_norm muse_norm_scalar muse_prompt_attention muse_prompt_attention4 \
+    muse_prompt_attention_full muse_prompt_attention_full_short muse_rows1 muse_rows2 muse_rows4 muse_rows8 muse_rows8_head muse_rows_swiglu1 muse_rows_swiglu2 muse_rows_swiglu4 muse_rows_swiglu8 muse_selector muse_verify_f16 muse_verify_int8 \
+    muse_verify_rows2 muse_verify_rows4 muse_verify_rows8 muse_verify_rows8_head muse_verify_rows16 muse_verify_rows_swiglu2 muse_verify_rows_swiglu4 muse_verify_rows_swiglu8 muse_verify_rows_swiglu16 \
     muse_verify_swiglu prepare prepare_prompt prompt_attention qwen4_backbone_wmma qwen4_verify_partial \
     tile_matvec tile_prompt
 all: $(addprefix build/,$(addsuffix .spv,$(SHADERS)))
@@ -26,7 +26,7 @@ all: $(addprefix build/,$(addsuffix .spv,$(SHADERS)))
 # Verification and the drafter's block pass data through shared memory across
 # barriers alone, and gain from saying so (see the script).
 RUBY ?= ruby
-RELAX = ext/citri/engine/museglimmer15/rx7900xtx/relax-shared-memory.rb
+RELAX = ext/citri/engine/museglimmer15/strixhalo/relax-shared-memory.rb
 
 build/decode_muse.spv: shaders/decode.comp shaders/sampling_ops.glsl shaders/token_dispatch.glsl shaders/wave_sum64.glsl | build
 	glslc --target-env=vulkan1.3 -O $< -o $@
@@ -54,6 +54,12 @@ build/muse_matrix_f16.spv: shaders/muse_matrix_f16.comp shaders/compact_dot.glsl
 
 build/muse_matrix_f16_swiglu.spv: shaders/muse_matrix_f16.comp shaders/compact_dot.glsl shaders/private_words.glsl shaders/qwen4_matrix_half.glsl shaders/tile_dot.glsl | build
 	glslc --target-env=vulkan1.3 -DSWIGLU -O $< -o $@
+
+build/muse_matrix_f16_256.spv: shaders/muse_matrix_f16.comp shaders/compact_dot.glsl shaders/private_words.glsl shaders/qwen4_matrix_half.glsl shaders/tile_dot.glsl | build
+	glslc --target-env=vulkan1.3 -DTOKENS=256 -O $< -o $@
+
+build/muse_matrix_f16_swiglu256.spv: shaders/muse_matrix_f16.comp shaders/compact_dot.glsl shaders/private_words.glsl shaders/qwen4_matrix_half.glsl shaders/tile_dot.glsl | build
+	glslc --target-env=vulkan1.3 -DSWIGLU -DTOKENS=256 -O $< -o $@
 
 build/muse_matrix_int8.spv: shaders/muse_matrix_int8.comp shaders/private_words.glsl | build
 	glslc --target-env=vulkan1.3 -O $< -o $@
@@ -98,6 +104,9 @@ build/muse_rows4.spv: shaders/muse_rows.comp | build
 build/muse_rows8.spv: shaders/muse_rows.comp | build
 	glslc --target-env=vulkan1.3 -DTOKENS=8 -O $< -o $@
 
+build/muse_rows8_head.spv: shaders/muse_rows.comp | build
+	glslc --target-env=vulkan1.3 -DTOKENS=8 -DDFLASH_TARGET_HEAD -O $< -o $@
+
 build/muse_rows_swiglu1.spv: shaders/muse_rows.comp | build
 	glslc --target-env=vulkan1.3 -DSWIGLU -DTOKENS=1 -O $< -o $@
 
@@ -129,6 +138,15 @@ build/muse_verify_rows4.spv: shaders/muse_verify_rows.comp shaders/compact_dot.g
 
 build/muse_verify_rows8.spv: shaders/muse_verify_rows.comp shaders/compact_dot.glsl shaders/private_words.glsl shaders/tile_dot.glsl | build
 	glslc --target-env=vulkan1.3 -DTOKENS=8 -O $< -o $@
+
+build/muse_verify_rows8_head.spv: shaders/muse_verify_rows.comp shaders/compact_dot.glsl shaders/private_words.glsl shaders/tile_dot.glsl | build
+	glslc --target-env=vulkan1.3 -DTOKENS=8 -DDFLASH_TARGET_HEAD -O $< -o $@
+
+build/muse_verify_rows16.spv: shaders/muse_verify_rows.comp shaders/compact_dot.glsl shaders/private_words.glsl shaders/tile_dot.glsl | build
+	glslc --target-env=vulkan1.3 -DTOKENS=16 -O $< -o $@
+
+build/muse_verify_rows_swiglu16.spv: shaders/muse_verify_rows.comp shaders/compact_dot.glsl shaders/private_words.glsl shaders/tile_dot.glsl | build
+	glslc --target-env=vulkan1.3 -DSWIGLU -DTOKENS=16 -O $< -o $@
 
 build/muse_verify_rows_swiglu2.spv: shaders/muse_verify_rows.comp shaders/compact_dot.glsl shaders/private_words.glsl shaders/tile_dot.glsl | build
 	glslc --target-env=vulkan1.3 -DSWIGLU -DTOKENS=2 -O $< -o $@

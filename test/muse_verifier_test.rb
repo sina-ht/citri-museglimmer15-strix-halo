@@ -1,8 +1,8 @@
 require 'minitest/autorun'
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/muse_verifier'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo/muse_verifier'
 
 class MuseVerifierTest < Minitest::Test
-  M = Citri::Engine::MuseGlimmer15::RX7900XTX
+  M = Citri::Engine::MuseGlimmer15::StrixHalo
   MODES = M::MuseVerifierGraph::WIDTH_MODES
 
   class Probe < M::MuseVerifier
@@ -67,14 +67,26 @@ class MuseVerifierTest < Minitest::Test
   end
 
   def test_batched_tail_takes_the_narrowest_batch
-    { 64 => 128, 128 => 128, 129 => 256, 256 => 256, 257 => 384, 384 => 384, 385 => 512, 511 => 512 }.each do |n, width|
-      mode = M::MuseVerifierGraph::TAIL_MODES.fetch(width, 1)
+    expected = {
+      64 => [[512, 1, 512], [64, 26, 128]],
+      128 => [[512, 1, 512], [128, 26, 128]],
+      129 => [[512, 1, 512], [129, 27, 256]],
+      256 => [[512, 1, 512], [256, 27, 256]],
+      257 => [[512, 1, 512], [256, 27, 256], [1, 0, 1]],
+      384 => [[512, 1, 512], [256, 27, 256], [128, 26, 128]],
+      385 => [[512, 1, 512], [256, 27, 256], [129, 27, 256]],
+      511 => [[512, 1, 512], [256, 27, 256], [255, 27, 256]]
+    }
+    expected.each do |n, calls|
       probe = Probe.new
       probe.prefill(Array.new(512 + n, 1), tails: true)
-      assert_equal [[512, 1, 512], [n, mode, width]], probe.calls
+      assert_equal calls, probe.calls, "n=#{n}"
     end
     probe = Probe.new(batch: 256)
     probe.prefill(Array.new(200, 1), tails: true)
     assert_equal [[200, 1, 256]], probe.calls
+    probe = Probe.new(batch: 768)
+    probe.prefill(Array.new(768 + 631, 1), tails: true)
+    assert_equal [[768, 1, 768], [512, 29, 512], [119, 26, 128]], probe.calls
   end
 end

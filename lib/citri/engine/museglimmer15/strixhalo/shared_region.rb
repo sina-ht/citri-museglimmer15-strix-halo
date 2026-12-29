@@ -2,7 +2,7 @@ require 'delegate'
 require_relative 'base'
 require_relative 'compute'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   # Device memory that the verifier groups' prefill workspaces and the
   # drafter's arena use in turn, when the card cannot hold both: what only
   # each group's prefill reads (MuseVerifierGraph#prefill_ranges) sits at
@@ -104,20 +104,24 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 
     def initialize(graphs, count)
       @graphs, @count, @current = graphs, count, 0
-      @bytes = self.class.bytes(graphs)
       @members = []
+      @regions = {}
+      @slot_bytes = {}
     end
 
+    # One sparse region per graph, so each Vulkan allocation stays under
+    # RADV Strix Halo's maxMemoryAllocationSize (~4 GiB).
     def place(graph, ctx, lifetime)
       raise ArgumentError, 'session slots need a lifetime' unless lifetime
       start, length = self.class.spans(graph)
       return if length.zero?
-      unless @region
-        region = @region = Compute.create_region(ctx, @bytes*@count)
-        lifetime.defer { Compute.free_region(region) }
+      region = @regions[graph] ||= begin
+        r = Compute.create_region(ctx, length * @count)
+        lifetime.defer { Compute.free_region(r) }
+        @slot_bytes[graph] = length
+        r
       end
-      before = @graphs.take_while { |g| !g.equal?(graph) }
-      Compute.check(Compute.place_in_region(ctx, @region, self.class.bytes(before), [start, length].pack('Q*')))
+      Compute.check(Compute.place_in_region(ctx, region, 0, [start, length].pack('Q*')))
     end
 
     def keep(graph, ctx); end
@@ -128,7 +132,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       return if slot == @current
       raise RangeError, "there is no session slot #{slot}" unless slot.between?(0, @count-1)
       @members.each { |member| member.leave_slot(@current) }
-      Compute.check(Compute.select_region(@region, slot*@bytes))
+      @regions.each { |graph, region| Compute.check(Compute.select_region(region, slot * @slot_bytes.fetch(graph))) }
       @members.each { |member| member.enter_slot(slot) }
       @current = slot
     end

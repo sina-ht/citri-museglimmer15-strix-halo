@@ -6,7 +6,7 @@ require_relative 'muse_sampling'
 require_relative 'muse_speculative'
 require_relative 'shared_region'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   # The prompt cache for Muse Glimmer: the target (MuseVerifier) and, with a
   # drafter, DFlash2 decoding. Sessions, parking and checkpoints are the
   # core's; a checkpoint holds the sliding-window rings of the target and the
@@ -15,7 +15,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 
     # The graphs of a capacity: the verifier's layer groups, its output head
     # and the drafter, split for a shared region when share.
-    Build = Struct.new(:capacity, :share, :body, :head, :drafter) do
+    Build = Struct.new(:capacity, :share, :body, :head, :drafter, :batch) do
       # The device memory they take: with a shared region, the arenas' own
       # memory, the region and the drafter's feature rings.
       def bytes
@@ -27,25 +27,46 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       # The memory of each session, of which bytes counts one.
       def session_bytes = SessionSlots.bytes(body + [drafter].compact)
 
+      # The largest per-graph session slot, for KVRegion/SessionSlots's
+      # per-allocation limit.
+      def max_slot_bytes
+        spans = (body + [drafter].compact).map { |g| SessionSlots.spans(g).last }
+        max = spans.max || 0
+        max.positive? ? max : session_bytes
+      end
+
+      # Mapped arena buffers held while graphs upload also occupy Strix Halo's
+      # device-local heap.
+      def staging_peak
+        [*body.map(&:arena_bytes), head.arena_bytes, drafter&.arena_bytes].compact.max || 0
+      end
+
       # How many sessions fit in limit bytes, leaving the image encoder its
       # memory (0 without one), and how many do if it borrows the drafter's.
-      def sessions_in(limit, encoder)
+      def sessions_in(limit, encoder, max_alloc: nil, max_slot_bytes: session_bytes, staging_peak: 0)
         return [1, 1] if share
         borrowed = drafter ? drafter.arena_bytes - SessionSlots.bytes([drafter]) : 0
-        [encoder, [encoder-borrowed, 0].max].map { |room| 1 + [(limit-bytes-room)/session_bytes, 0].max }
+        max_slots = max_alloc && max_alloc.positive? ? [max_alloc / max_slot_bytes, 1].max : nil
+        [encoder, [encoder-borrowed, 0].max].map do |room|
+          n = 1 + [(limit - bytes - staging_peak - room) / session_bytes, 0].max
+          max_slots ? [n, max_slots].min : n
+        end
       end
     end
 
-    def self.build(model, draft_model, capacity, share: false)
+    def self.build(model, draft_model, capacity, share: false, batch: nil)
+      batch ||= MuseGlimmer.prefill_batch(model, verifier: !!draft_model, tokens: capacity, capacity: capacity)
       taps = draft_model ? draft_model.metadata.fetch('dflash.target_layers') : []
-      body = MuseVerifierGraph.body(model, capacity, taps: taps, batch: MuseGlimmer::RING_SLACK, split_temporaries: share)
-      drafter = MuseDrafter.new(draft_model, model, capacity, sources: body.filter_map(&:tap)) if draft_model
-      Build.new(capacity, share, body, MuseVerifierGraph.head(model, capacity), drafter)
+      body = MuseVerifierGraph.body(model, capacity, taps: taps, batch: batch, split_temporaries: share)
+      head = MuseVerifierGraph.head(model, capacity)
+      drafter = MuseDrafter.new(draft_model, model, capacity, sources: body.filter_map(&:tap),
+                                head_offset: head.weight_offset('output.weight')) if draft_model
+      Build.new(capacity, share, body, head, drafter, batch)
     end
 
     # Memory left free when the context size is chosen here: the driver's
-    # and this process's allocations beside the arenas (about 32 MiB on an
-    # RX 7900 XTX) and some room for other processes.
+    # and this process's allocations beside the arenas (about 32 MiB on the
+    # RX 7900 XTX reference) and some room for other processes.
     MARGIN = 100 * 2**20
     # Chosen context sizes are multiples of this, and at least this.
     STEP = 4096
@@ -103,11 +124,13 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     def initialize(model, vocab, capacity, draft: nil, gpu_index: nil, images: nil, image_token: nil, share_drafter: false,
                    build: nil, gpu_sessions: 1, **options)
       super(capacity, **options)
-      @resident_sessions = gpu_sessions
+      @resident_sessions = gpu_sessions || 1
       @model, @vocab, @gpu_index, @images, @image_token = model, vocab, gpu_index, images, image_token
       @draft_model = GGUF.new(draft) if draft
       @share_drafter = share_drafter && !!draft
       @build = build
+      @batch = build&.batch || MuseGlimmer::RING_SLACK
+      @group_layout = build ? build.body.map(&:layer_count) : nil
     end
 
     attr_reader :resident_sessions
@@ -129,7 +152,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       @files ||= [@model.path, @draft_model&.path].compact.map do |path|
         "#{File.basename(path)} #{File.size(path)} #{Digest::SHA256.hexdigest(File.binread(path, 4 << 20))}"
       end
-      (['MuseGlimmer15/RX7900XTX'] + @files + [('drafter shares memory' if @share_drafter)].compact + ["#{MuseGlimmer::LAYERS_PER_GROUP} layers per group", "state #{state_bytes}"]).join('; ')
+      layout = @group_layout ? "groups #{@group_layout.join(',')}" : "groups #{MuseGlimmer::LAYERS_PER_GROUP}"
+      (['MuseGlimmer15/StrixHalo'] + @files + [('drafter shares memory' if @share_drafter)].compact +
+       ["batch #{@batch}", layout, "state #{state_bytes}"]).join('; ')
     end
 
     # The bytes the shared region saves (nil without one).
@@ -168,6 +193,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       unless build && build.capacity == @capacity && build.share == @share_drafter
         build = self.class.build(@model, @draft_model, @capacity, share: @share_drafter)
       end
+      @batch = build.batch
+      @group_layout = build.body.map(&:layer_count)
       graphs = build.body + [build.head]
       # With images encoded on the GPU, the drafter stays in a region of its
       # own when it does not share one, so that the encoder can take its
@@ -179,7 +206,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
                   SharedRegion.new([], build.drafter, slots: true)
                 end
       taps = @draft_model ? @draft_model.metadata.fetch('dflash.target_layers') : []
-      MuseVerifier.open(@model, @capacity, taps: taps, batch: MuseGlimmer::RING_SLACK,
+      MuseVerifier.open(@model, @capacity, taps: taps, batch: build.batch,
                         gpu_index: @gpu_index, lifetime: @lifetime, graphs: graphs, region: (@region if @share_drafter),
                         ring: (window if @share_drafter), slots: @slots) do |target|
         @target = target

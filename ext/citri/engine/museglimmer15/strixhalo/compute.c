@@ -237,6 +237,10 @@ static VALUE r_vram_available(VALUE self, VALUE index) {
     return ULL2NUM(bytes);
 }
 
+static VALUE r_max_allocation_size(VALUE self, VALUE index) {
+    return ULL2NUM(citri_max_memory_allocation_size(NIL_P(index) ? -1 : NUM2INT(index)));
+}
+
 static VALUE r_release_region(VALUE self, VALUE region) {
     return INT2NUM(citri_region_release(region_of(region)));
 }
@@ -485,6 +489,7 @@ void citri_init_compute(VALUE citri) {
     rb_define_singleton_method(mod, "free_region", r_free_region, 1);
     rb_define_singleton_method(mod, "region_alignment", r_region_alignment, 1);
     rb_define_singleton_method(mod, "vram_available", r_vram_available, 1);
+    rb_define_singleton_method(mod, "max_allocation_size", r_max_allocation_size, 1);
     rb_define_singleton_method(mod, "release_region", r_release_region, 1);
     rb_define_singleton_method(mod, "select_region", r_select_region, 2);
     rb_define_singleton_method(mod, "acquire_region", r_acquire_region, 1);

@@ -1,7 +1,7 @@
 require_relative 'base'
 require_relative 'muse_glimmer'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   # Muse Glimmer target groups for DFlash2. Besides prompt batches, each group
   # records verification widths 2 to 8 and 16 as extra modes, up to 8 numbered
   # as Qwen4's (and as CITRI_PROFILE_VERIFY_WIDTH selects them). The
@@ -12,7 +12,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   class MuseVerifierGraph < MuseGlimmer
     WIDTH_MODES = {2=>2, 3=>16, 4=>3, 5=>17, 6=>18, 7=>19, 8=>4, 16=>20}.freeze
     # Smaller prompt-batch tails recorded in the backbone; the head graph has 16 rows.
-    TAIL_MODES = {128=>26, 256=>27, 384=>28}.freeze
+    TAIL_MODES = {128=>26, 256=>27, 384=>28, 512=>29}.freeze
     # Moves the accepted rows of a verification that branched (muse_move_rows).
     MOVE_MODE = 5
     attr_reader :tap
@@ -31,9 +31,25 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     # The layer groups.
     def self.body(model, capacity, taps:, batch:, split_temporaries: false)
       count = model.metadata.fetch('muse-glimmer.block_count')
-      (0...count).step(LAYERS_PER_GROUP).map do |first|
-        new(model, first...[first+LAYERS_PER_GROUP,count].min, capacity, batch: batch, taps: taps,
-            split_temporaries: split_temporaries)
+      slices = []
+      (0...count).step(LAYERS_PER_GROUP) do |first|
+        slice = (first...[first+LAYERS_PER_GROUP,count].min).to_a
+        slices.concat(build_slice(model, slice, capacity, batch: batch, taps: taps, split_temporaries: split_temporaries))
+      end
+      slices
+    end
+
+    def self.build_slice(model, slice, capacity, batch:, taps:, split_temporaries:)
+      begin
+        graph = new(model, slice, capacity, batch: batch, taps: taps, split_temporaries: split_temporaries)
+        return [graph] if graph.arena_bytes <= Compute::MAX_ARENA_BYTES
+      rescue RangeError => e
+        raise unless e.message == 'temporary layout exceeds uint32' && slice.size > 1
+      end
+      raise RangeError, 'one layer exceeds the arena limit' if slice.size == 1
+      split = (slice.size + 1) / 2
+      [slice.take(split), slice.drop(split)].flat_map do |half|
+        build_slice(model, half, capacity, batch: batch, taps: taps, split_temporaries: split_temporaries)
       end
     end
 
@@ -355,9 +371,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 
     # Prompt batches of the full width, the last one padded by repeating
     # its last position, which writes no K/V. With tails: true, a batched
-    # remainder takes the narrowest tail batch (TAIL_MODES) that covers it,
-    # and one shorter than TAIL_BATCH runs as verification-width rows (widest
-    # at a time, then the rest, padding nine to fifteen rows to sixteen).
+    # remainder is coalesced into aligned tail batches (256/512 panels where
+    # available, then the narrowest tail or verification-width rows), so that
+    # short remainders use the 256-token matrix panels where they fit.
     # Yields each run's position and token count before the next run replaces
     # its features.
     TAIL_BATCH = 64
@@ -367,6 +383,23 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       offset = 0
       while offset < ids.size
         rest = ids.size-offset
+        if tails && rest < @batch && rest >= TAIL_BATCH
+          coalesced_tail_chunks(rest).each do |width|
+            n = [rest, width].min
+            slice = ids.slice(offset, n)
+            mode = if width == @batch then 1
+                   elsif width >= TAIL_BATCH then MuseVerifierGraph::TAIL_MODES.fetch(width)
+                   else width == 1 ? 0 : MuseVerifierGraph::WIDTH_MODES.fetch(width)
+                   end
+            forward(slice, mode, false, pad: width)
+            @tokens&.concat(slice)
+            @history = (@history + plain(slice)).last(Sampling::HISTORY) if @history
+            yield @position-n, n if block_given?
+            offset += n
+            rest -= n
+          end
+          next
+        end
         batched = !tails || rest >= TAIL_BATCH
         n = [rest, batched ? @batch : short].min
         slice = ids.slice(offset, n)
@@ -382,6 +415,39 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
         yield @position-n, n if block_given?
         offset += n
       end
+    end
+
+    # Split a remainder smaller than @batch into existing tail widths. 256 and
+    # 512 panels use the faster 256-token matrix kernels; the rest uses the
+    # narrowest tail or verification width that covers it.
+    def coalesced_tail_chunks(rest)
+      chunks = []
+      remaining = rest
+      while remaining > 0
+        if remaining < TAIL_BATCH
+          width = remaining > 8 ? 16 : remaining
+          chunks << width
+          remaining = 0
+        elsif remaining >= 256 && @batch >= 512
+          width = remaining >= 512 && @batch >= 768 ? 512 : 256
+          width = [width, remaining].min
+          chunks << width
+          remaining -= width
+        elsif remaining >= 256 && @batch >= 256
+          chunks << 256
+          remaining -= 256
+        else
+          width = MuseVerifierGraph::TAIL_MODES.keys.select { |w| w < @batch && w >= remaining }.min
+          if width
+            chunks << width
+            remaining -= [remaining, width].min
+          else
+            chunks << @batch
+            remaining -= [remaining, @batch].min
+          end
+        end
+      end
+      chunks
     end
 
     # Before prefilling after the drafter used the shared region: the
@@ -407,6 +473,13 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     # The five tap groups' contexts and the word offsets of their feature
     # rows (row i of the last run at offset+i*width), in tap order.
     def tap_sources = @taps
+
+    # The output head's context and its output.weight offset, shared with the
+    # drafter at binding 6.
+    def head_source
+      graph, ctx, _ = @active.last
+      [ctx, graph.weight_offset('output.weight')]
+    end
 
     # The widest verification that costs about as much as one row.
     def widest = @active.all? { |g, _, _| g.wide? } ? 16 : 8

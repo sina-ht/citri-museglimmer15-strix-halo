@@ -1,11 +1,11 @@
-require_relative 'rx7900xtx/base'
-require_relative 'rx7900xtx/core'
-require_relative 'rx7900xtx/models'
-require_relative 'rx7900xtx/images'
-require_relative 'rx7900xtx/muse_chat'
-require_relative 'rx7900xtx/muse_prompt_cache'
+require_relative 'strixhalo/base'
+require_relative 'strixhalo/core'
+require_relative 'strixhalo/models'
+require_relative 'strixhalo/images'
+require_relative 'strixhalo/muse_chat'
+require_relative 'strixhalo/muse_prompt_cache'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   include Citri::OpenAI
 
   def self.valid_options
@@ -13,7 +13,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       '-m, --model SPEC' => "#{Models::DEFAULT} or unsloth:UD-QUANT (#{Models::UNSLOTH_QUANTS.join(', ')}), downloaded from the Hugging Face Hub, or a local GGUF (default #{Models::DEFAULT})",
       '--disable-recode' => 'Run a main model whose Q4_K matrices cannot be recoded for the faster kernels (default: the preset\'s)',
       '--context-size N' => 'Context capacity in tokens (default 262144, or less to fit in GPU memory)',
-      '--gpu INDEX' => 'Vulkan GPU index (default: an RX 7900 XTX, else another RDNA3 Radeon)',
+      '--gpu INDEX' => 'Vulkan GPU index (default: a Strix Halo RDNA 3.5 GPU, else another RDNA3 Radeon)',
       '--draft FILE' => 'Use this DFlash drafter GGUF (default: the preset\'s)',
       '--disable-draft' => 'Decode without a drafter',
       '--mmproj FILE' => 'Accept images, encoded with this vision projector GGUF (default: the preset\'s)',
@@ -125,6 +125,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
   def plan_memory(draft, gpu_index, requested, explicit, share_drafter, gpu_sessions)
     draft_model = GGUF.new(draft) if draft
     available = Compute.vram_available(gpu_index)
+    max_alloc = Compute.max_allocation_size(gpu_index)
     build, how = MusePromptCache.plan(@model, draft_model, requested, explicit: explicit, available: available)
     if share_drafter && !build.share
       build = MusePromptCache.build(@model, draft_model, build.capacity, share: true)
@@ -139,9 +140,11 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
            "(#{available / 2**20} MiB free)#{'; the drafter shares GPU memory with prefill' if build.share}"
     end
     encoder = @images ? @images.gpu_bytes : 0
-    sessions, = build.sessions_in(available - MusePromptCache::MARGIN, encoder)
+    sessions, = build.sessions_in(available - MusePromptCache::MARGIN, encoder,
+                                  max_alloc: max_alloc, max_slot_bytes: build.max_slot_bytes, staging_peak: build.staging_peak)
     if gpu_sessions
-      _, most = build.sessions_in(available, encoder)
+      _, most = build.sessions_in(available, encoder,
+                                  max_alloc: max_alloc, max_slot_bytes: build.max_slot_bytes, staging_peak: build.staging_peak)
       if gpu_sessions > most
         raise ArgumentError, "GPU memory is full: with a context of #{build.capacity} tokens, #{most} of the #{gpu_sessions} " \
                              "--gpu-sessions fit, at #{build.session_bytes / 2**20} MiB each"
