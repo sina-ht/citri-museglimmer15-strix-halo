@@ -2,13 +2,13 @@ require 'minitest/autorun'
 require 'minitest/mock'
 require 'stringio'
 require 'rack/mock_request'
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo'
 
 class MuseChatTest < Minitest::Test
   WEATHER = {'type'=>'function', 'function'=>{'name'=>'get_weather', 'description'=>'Weather now',
              'parameters'=>{'type'=>'object', 'properties'=>{'city'=>{'type'=>'string'}, 'days'=>{'type'=>'integer'}}, 'required'=>['city']}}}.freeze
 
-  def unmarked(text) = text.b.delete(Citri::Engine::MuseGlimmer15::RX7900XTX::Chat::OPEN).delete(Citri::Engine::MuseGlimmer15::RX7900XTX::Chat::CLOSE).force_encoding('UTF-8')
+  def unmarked(text) = text.b.delete(Citri::Engine::MuseGlimmer15::StrixHalo::Chat::OPEN).delete(Citri::Engine::MuseGlimmer15::StrixHalo::Chat::CLOSE).force_encoding('UTF-8')
 
   # test/fixtures/muse_chat_tools.txt is the GGUF chat template's rendering
   # (jinja2, add_generation_prompt, tojson as json.dumps) with @DATE@ for
@@ -23,22 +23,22 @@ class MuseChatTest < Minitest::Test
                 {'role'=>'assistant', 'content'=>'Rain.'},
                 {'role'=>'user', 'content'=>'Thanks'}]
     expected = File.read(File.expand_path('fixtures/muse_chat_tools.txt', __dir__)).sub('@DATE@', Time.now.strftime('%Y-%m-%d'))
-    assert_equal expected, unmarked(Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new(messages, [WEATHER], 'auto', {'reasoning_effort'=>'low'}).prompt)
+    assert_equal expected, unmarked(Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new(messages, [WEATHER], 'auto', {'reasoning_effort'=>'low'}).prompt)
   end
 
   def test_reasoning_effort_in_instructions_becomes_strength
-    prompt = unmarked(Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'system', 'content'=>'Reasoning effort: 3.'}, {'role'=>'user', 'content'=>'Hi'}],
+    prompt = unmarked(Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new([{'role'=>'system', 'content'=>'Reasoning effort: 3.'}, {'role'=>'user', 'content'=>'Hi'}],
                                            [], 'auto', {'reasoning_effort'=>'high'}).prompt)
     assert_includes prompt, "\n\nReasoning strength: 3.\n\n"
     refute_includes prompt, 'Reasoning strength: 256.'
-    assert_raises(ArgumentError) { Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], [], 'auto', {'reasoning_effort'=>'off'}) }
+    assert_raises(ArgumentError) { Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], [], 'auto', {'reasoning_effort'=>'off'}) }
   end
 
   # The other variables of the template.
   def test_template_variables
     deferred = {'type'=>'function', 'function'=>{'name'=>'later', 'description'=>'Do it', 'defer_loading'=>true}}
     prompt = lambda do |**kwargs|
-      unmarked(Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'system', 'content'=>'Répondez.'}, {'role'=>'user', 'content'=>'Hi'}],
+      unmarked(Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new([{'role'=>'system', 'content'=>'Répondez.'}, {'role'=>'user', 'content'=>'Hi'}],
                                                                 [deferred], 'auto', kwargs.transform_keys(&:to_s)).prompt)
     end
     default = prompt.call
@@ -60,14 +60,14 @@ class MuseChatTest < Minitest::Test
   # <|image_end|> (llama.cpp's mtmd); the server expands the <|patch|>.
   def test_image_parts_mark_their_images
     url = 'data:image/png;base64,' + ['PNG'].pack('m0')
-    chat = Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'user', 'content'=>[{'type'=>'text', 'text'=>'See <|patch|>'},
+    chat = Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new([{'role'=>'user', 'content'=>[{'type'=>'text', 'text'=>'See <|patch|>'},
                                                              {'type'=>'image_url', 'image_url'=>{'url'=>url}}]}], [], 'auto', {'reasoning_effort'=>'low'})
     assert unmarked(chat.prompt).end_with?('<|start|>user<|message|>See < |patch|><|image_start|><|patch|><|image_end|><|eot|><|start|>assistant')
     assert_equal ['PNG'], chat.images
   end
 
   def test_parse_call
-    chat = Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], [WEATHER], 'auto', {'reasoning_effort'=>'low'})
+    chat = Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], [WEATHER], 'auto', {'reasoning_effort'=>'low'})
     call = chat.parse_call(%(<atem:function_calls>\n<atem:invoke name="get_weather">\n<atem:parameter name="city">New & York</atem:parameter>\n) +
                            %(<atem:parameter name="days">3</atem:parameter>\n</atem:invoke>\n</atem:function_calls>))
     assert_equal 'get_weather', call.dig(:function, :name)
@@ -82,7 +82,7 @@ class MuseChatTest < Minitest::Test
     end
     assert_nil chat.parse_call(block(invoke('get_weather.other')), 'get_weather')
     assert_nil chat.parse_call(block(invoke('other.other')), 'other')
-    namespaced = Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}],
+    namespaced = Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}],
                                                                   [{'type'=>'function', 'function'=>{'name'=>'functions.get_time', 'parameters'=>WEATHER.dig('function', 'parameters')}}],
                                                                   'auto', {'reasoning_effort'=>'low'})
     assert_equal 'functions.get_time', namespaced.parse_call(block(invoke('get_time')), 'functions.get_time').dig(:function, :name)
@@ -96,7 +96,7 @@ class MuseChatTest < Minitest::Test
 
   # Calls that parse_call refuses, from unimo-chan's #2.
   def test_parse_calls_tolerates_other_formats
-    chat = Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], [WEATHER], 'auto', {'reasoning_effort'=>'low'})
+    chat = Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], [WEATHER], 'auto', {'reasoning_effort'=>'low'})
     cities = ->(text) { calls, around = chat.parse_calls(text); [calls&.map { |c| JSON.parse(c.dig(:function, :arguments))['city'] }, around] }
     {"Let me look.\n#{block(invoke)}\nDone." => [['Paris'], "Let me look.\n\nDone."],
      block(invoke, invoke('get_weather', 'Rome')) => [%w[Paris Rome], ''],
@@ -123,7 +123,7 @@ class MuseChatTest < Minitest::Test
   def test_parse_calls_recovers_from_drift
     tools = [WEATHER, {'type'=>'function', 'function'=>{'name'=>'functions.get_time',
              'parameters'=>{'type'=>'object', 'properties'=>{'city'=>{'type'=>'string'}}, 'required'=>['city']}}}]
-    chat = Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], tools, 'auto', {'reasoning_effort'=>'low'})
+    chat = Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], tools, 'auto', {'reasoning_effort'=>'low'})
     names = ->(text, recipient = nil) { chat.parse_calls(text, recipient)&.first&.map { |c| [c.dig(:function, :name), JSON.parse(c.dig(:function, :arguments))] } }
     # Spaces inside tags, including around the colon.
     assert_equal [['get_weather', {'city'=>'Paris'}]], names.(block(invoke).gsub('atem:', 'atem :').gsub('<atem', '< atem').gsub('</atem', '</ atem'))
@@ -151,7 +151,7 @@ class MuseChatTest < Minitest::Test
   PIECES = {START=>'<|start|>', BODY=>'<|message|>', ENDING=>'<|eom|>'}.freeze
 
   def reply(tokens, pieces, tools: [], tolerant: false, kwargs: {}, **request)
-    server = Citri::Engine::MuseGlimmer15::RX7900XTX.allocate
+    server = Citri::Engine::MuseGlimmer15::StrixHalo.allocate
     {context_size: 4096, model_id: 'muse', template_kwargs: {'reasoning_effort'=>'low'}.merge(kwargs), default_seed: 1, sampling_options: {}, specials: [],
      message_start: START, message_body: BODY, message_end: ENDING, draft: nil, parallel: 1, tolerant_tool_calls: tolerant}.each { |k, v| server.instance_variable_set(:"@#{k}", v) }
     model = Struct.new(:metadata).new({'general.sampling.temp'=>1.0})
@@ -168,8 +168,8 @@ class MuseChatTest < Minitest::Test
     server.instance_variable_set(:@cache, cache)
     env = Rack::MockRequest.env_for('/v1/chat/completions', method: 'POST', 'CONTENT_TYPE' => 'application/json',
                                     input: JSON.generate(messages: [{role: 'user', content: 'Hi'}], tools: tools, **request))
-    _, _, body = Citri::Engine::MuseGlimmer15::RX7900XTX::Vocab.stub(:tokens, [11, 12]) do
-      Citri::Engine::MuseGlimmer15::RX7900XTX::Vocab.stub(:piece, ->(_, i) { PIECES[i] || pieces.fetch(i) }) { server.call(env) }
+    _, _, body = Citri::Engine::MuseGlimmer15::StrixHalo::Vocab.stub(:tokens, [11, 12]) do
+      Citri::Engine::MuseGlimmer15::StrixHalo::Vocab.stub(:piece, ->(_, i) { PIECES[i] || pieces.fetch(i) }) { server.call(env) }
     end
     JSON.parse(body.join).dig('choices', 0)
   end
@@ -190,14 +190,14 @@ class MuseChatTest < Minitest::Test
   # completions, which have none.
   def test_the_end_of_the_system_message
     [[true, 3], [false, nil]].each do |chat, expected|
-      server = Citri::Engine::MuseGlimmer15::RX7900XTX.allocate
+      server = Citri::Engine::MuseGlimmer15::StrixHalo.allocate
       given = :none
       cache = Object.new
       cache.define_singleton_method(:generate) { |_ids, _limit, system_end:, **| given = system_end }
       server.instance_variable_set(:@cache, cache)
       server.instance_variable_set(:@turn_end, 903)
-      conversation = Citri::Engine::MuseGlimmer15::RX7900XTX::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], [], 'auto', {'reasoning_effort'=>'low'}) if chat
-      prepared = Citri::Engine::MuseGlimmer15::RX7900XTX::Prepared.new([1, 2, 903, 4, 903, 5], nil, conversation, {})
+      conversation = Citri::Engine::MuseGlimmer15::StrixHalo::MuseChat.new([{'role'=>'user', 'content'=>'Hi'}], [], 'auto', {'reasoning_effort'=>'low'}) if chat
+      prepared = Citri::Engine::MuseGlimmer15::StrixHalo::Prepared.new([1, 2, 903, 4, 903, 5], nil, conversation, {})
       server.complete(prepared, Citri::OpenAI::Request.new(stops: [], reuse: true), 0, Citri::OpenAI::Timings.new) {}
       assert_equal [expected], [given]
     end
@@ -208,8 +208,8 @@ class MuseChatTest < Minitest::Test
 
   # From any token on, the rest of a prompt tokenizes as in the whole.
   def test_tokens_from_an_offset
-    chat = Citri::Engine::MuseGlimmer15::RX7900XTX::Chat
-    vocab = Citri::Engine::MuseGlimmer15::RX7900XTX::Vocab
+    chat = Citri::Engine::MuseGlimmer15::StrixHalo::Chat
+    vocab = Citri::Engine::MuseGlimmer15::StrixHalo::Vocab
     specials = [[500, '<|begin|>', false], [300, '<|start|>', false], [301, '<|eot|>', false], [302, '<|image|>', true]]
     sizes = specials.to_h { |id, text, _| [id, text.bytesize] }
     open, close = chat::OPEN, chat::CLOSE
@@ -267,7 +267,7 @@ class MuseChatTest < Minitest::Test
     assert_equal ['2026-01-02', 256], settings.(kwargs: line, chat_template_kwargs: {reasoning_effort: 'high'})
     assert_equal [nil, 32], settings.(kwargs: line, chat_template_kwargs: {current_date: ''})
     assert_equal ['2026-03-04', 512], settings.(kwargs: line, chat_template_kwargs: {current_date: '2026-03-04', reasoning_effort: 'high'}, reasoning_effort: 'xhigh')
-    engine = Citri::Engine::MuseGlimmer15::RX7900XTX.allocate
+    engine = Citri::Engine::MuseGlimmer15::StrixHalo.allocate
     [JSON.generate(line), line, line.transform_keys(&:to_sym)].each { |given| assert_equal line, engine.template_kwargs(given) }
     ['{', '[]', nil].each { |bad| assert_raises(ArgumentError) { engine.template_kwargs(bad) } }
   end

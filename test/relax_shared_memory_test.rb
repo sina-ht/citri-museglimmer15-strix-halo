@@ -1,5 +1,5 @@
 require 'minitest/autorun'
-require_relative '../ext/citri/engine/museglimmer15/rx7900xtx/relax-shared-memory'
+require_relative '../ext/citri/engine/museglimmer15/strixhalo/relax-shared-memory'
 
 class RelaxSharedMemoryTest < Minitest::Test
   def op(code, *operands) = [(operands.size+1) << 16 | code, *operands]

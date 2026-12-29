@@ -1,9 +1,9 @@
 require 'minitest/autorun'
 require 'minitest/mock'
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo'
 
 class ChatSpecialsTest < Minitest::Test
-  Engine = Citri::Engine::MuseGlimmer15::RX7900XTX
+  Engine = Citri::Engine::MuseGlimmer15::StrixHalo
   Chat = Engine::Chat
   Vocab = Engine::Vocab
 

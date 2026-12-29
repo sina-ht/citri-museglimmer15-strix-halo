@@ -15,10 +15,10 @@
 # The context holds POSITIONS tokens (default 2000) of TEXT (default
 # muse-components.txt, main's benchmark.md, repeated as needed). LIST=1 prints each schedule's dispatch
 # labels and counts instead; DROP=label[,label] (or all) times one removal.
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative'
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/native'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo/muse_speculative'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo/native'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   module ComponentDrop
     module_function
 
@@ -92,7 +92,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 end
 
 GGUF, Vocab, Compute, Weights, MuseGlimmer, MuseVerifier, MuseDraft =
-  %i[GGUF Vocab Compute Weights MuseGlimmer MuseVerifier MuseDraft].map { |name| Citri::Engine::MuseGlimmer15::RX7900XTX.const_get(name) }
+  %i[GGUF Vocab Compute Weights MuseGlimmer MuseVerifier MuseDraft].map { |name| Citri::Engine::MuseGlimmer15::StrixHalo.const_get(name) }
 
 def clock = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 def median(times) = times.sort[times.size/2]

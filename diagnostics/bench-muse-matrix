@@ -12,12 +12,12 @@
 # muse_verify_rows read, for Q4_K; needed if its scales cannot be recoded.
 # TOKEN_TILE=N: rows and tokens per workgroup (default 64 for muse_matrix_int8,
 # else 128).
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/compute'
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/gguf'
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/weights'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo/compute'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo/gguf'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo/weights'
 abort "usage: #{$0} MODEL.gguf [TENSOR [SHADER]]" if ARGV.empty?
-vk = Citri::Engine::MuseGlimmer15::RX7900XTX::Compute
-model = Citri::Engine::MuseGlimmer15::RX7900XTX::GGUF.new(ARGV[0])
+vk = Citri::Engine::MuseGlimmer15::StrixHalo::Compute
+model = Citri::Engine::MuseGlimmer15::StrixHalo::GGUF.new(ARGV[0])
 tensor = model.tensors.fetch(ARGV.fetch(1, 'blk.0.ffn_gate.weight'))
 shader = File.expand_path("../build/#{ARGV.fetch(2, 'muse_matrix_int8')}.spv", __dir__)
 cols, rows = tensor.dims
@@ -35,7 +35,7 @@ first = tensor.name[/\Ablk\.(\d+)\./, 1].to_i
 tensors = (first...first+layers).map { |l| model.tensors.fetch(tensor.name.sub(/\Ablk\.\d+\./, "blk.#{l}.")) }
 tensors += tensors.map { |t| model.tensors.fetch(t.name.sub('ffn_gate', 'ffn_up')) } if swiglu
 blocks = cols/32
-weights = Citri::Engine::MuseGlimmer15::RX7900XTX::Weights
+weights = Citri::Engine::MuseGlimmer15::StrixHalo::Weights
 strips = ENV['TILES'] != '1' && tensor.type == 'Q4_K' && (rows % 32).zero?
 row_bytes = strips ? weights.strip_row_size(tensor) : weights.row_size(tensor)
 tables = File.binread(File.expand_path('../build/iq-tables.bin', __dir__))
@@ -48,7 +48,7 @@ end
 vk.open(words*4, shader) do |ctx, arena|
   puts vk.device_name(ctx).to_s
   stride = ((row_bytes*rows+3)/4+15)/16*16
-  File.open(model.path, 'rb') { |io| tensors.each_with_index { |t, l| Citri::Engine::MuseGlimmer15::RX7900XTX::Weights.load(io, t, arena+(layout[:weights]+l*stride)*4, false, tile_words: strips ? :strips : :compact) } }
+  File.open(model.path, 'rb') { |io| tensors.each_with_index { |t, l| Citri::Engine::MuseGlimmer15::StrixHalo::Weights.load(io, t, arena+(layout[:weights]+l*stride)*4, false, tile_words: strips ? :strips : :compact) } }
   rng = Random.new(5)
   qx = (0...[batch,16].max).map do |t|
     scale = [rng.rand(0.001..0.01)].pack('e')
@@ -61,7 +61,7 @@ vk.open(words*4, shader) do |ctx, arena|
   arena[layout[:tables]*4, tables.bytesize] = tables
   vk.check(vk.upload(ctx))
   code = File.binread(shader)
-  format = strips ? 47 : 32 + Citri::Engine::MuseGlimmer15::RX7900XTX::GGUF::TYPES.index(tensor.type)
+  format = strips ? 47 : 32 + Citri::Engine::MuseGlimmer15::StrixHalo::GGUF::TYPES.index(tensor.type)
   vk.check(vk.add_wave32_variant(ctx, code, code.bytesize, 2, [format, grid_rows && swiglu && !strips ? format : 0].pack('L2')))
   REPEATS = Integer(ENV.fetch('REPEATS', 20))
   REPEATS.times do |i|

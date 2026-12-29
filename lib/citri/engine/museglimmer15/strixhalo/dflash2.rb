@@ -1,13 +1,13 @@
 require_relative 'base'
 require_relative 'compute'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   module DFlash2
     # For greedy decoding, estimate the chance of reaching each proposal and
     # trade the expected committed prefix against the measured whole-round cost.
     class AdaptiveWindow
-      # Relative round costs seeded from the 7900 XTX Q4 width replay, including
-      # drafting. Width five interpolates its neighbors; all widths learn online.
+      # Relative round costs seeded from the RX 7900 XTX reference Q4 width replay,
+      # including drafting. Width five interpolates its neighbors; all widths learn online.
       RELATIVE_COST = [1.0,1.20,1.25,1.31,1.52,1.72,1.75,1.69].freeze
       attr_reader :shortened, :lengthened
 
@@ -108,8 +108,8 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       adaptive ? proposals.first(adaptive.choose(confidences,min_survival)) : proposals
     end
 
-    # What a round costs in ms, by context length, on the RX 7900 XTX: the
-    # drafter's run, the scoring of the block's other eight rows, and the
+    # What a round costs in ms, by context length, on the RX 7900 XTX reference:
+    # the drafter's run, the scoring of the block's other eight rows, and the
     # verification of eight or sixteen rows, whose sliding layers read more
     # until their window is full. Computed, not timed, so that the same request
     # makes the same rounds.

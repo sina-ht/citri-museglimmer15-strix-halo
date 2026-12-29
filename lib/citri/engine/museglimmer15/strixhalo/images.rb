@@ -4,7 +4,7 @@ require 'etc'
 require_relative 'native'
 require_relative 'gguf'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   # Images in prompts, encoded with the model's mmproj only when prefill
   # reaches them. Each image token has a negative ID derived from the image's
   # SHA-256, so the same image has the same IDs in every request (and across

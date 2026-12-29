@@ -2,7 +2,7 @@ require_relative 'base'
 require_relative 'gguf'
 require_relative 'native'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   module Weights
     # A Q4_K matrix that cannot be recoded to :strips.
     class RecodeError < ArgumentError

@@ -1,5 +1,5 @@
 require_relative 'base'
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   class Sampling
     EFFORTS = %w[off low high xhigh].freeze
     DEFAULT_EFFORT = 'high'.freeze

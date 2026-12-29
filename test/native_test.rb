@@ -1,23 +1,23 @@
 require 'minitest/autorun'
 require 'tempfile'
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo'
 
 class NativeTest < Minitest::Test
   def test_native_conversion_respects_ruby_string_ownership
     packed = [1.5, -2.0].pack('e*')
     original = 'abcd'
     output = original.dup
-    Citri::Engine::MuseGlimmer15::RX7900XTX::Weights.ggml_fp32_to_fp16_row(packed, output, 2)
+    Citri::Engine::MuseGlimmer15::StrixHalo::Weights.ggml_fp32_to_fp16_row(packed, output, 2)
     assert_equal [0x3e00, 0xc000], output.unpack('S<*')
     assert_equal 'abcd', original
-    assert_raises(FrozenError) { Citri::Engine::MuseGlimmer15::RX7900XTX::Weights.ggml_fp32_to_fp16_row(packed, original.freeze, 2) }
-    assert_raises(RangeError) { Citri::Engine::MuseGlimmer15::RX7900XTX::Weights.ggml_fp32_to_fp16_row(packed, 'abc', 2) }
+    assert_raises(FrozenError) { Citri::Engine::MuseGlimmer15::StrixHalo::Weights.ggml_fp32_to_fp16_row(packed, original.freeze, 2) }
+    assert_raises(RangeError) { Citri::Engine::MuseGlimmer15::StrixHalo::Weights.ggml_fp32_to_fp16_row(packed, 'abc', 2) }
   end
 
   # Strips hold the words of the compact tiles, by row, and the products of
   # each super-block's scale and minimum.
   def test_row_strips_hold_the_compact_tiles_codes
-    weights = Citri::Engine::MuseGlimmer15::RX7900XTX::Weights
+    weights = Citri::Engine::MuseGlimmer15::StrixHalo::Weights
     cols, rows, groups = 512, 32, 2
     random = Random.new(1)
     d, dmin, scale, minimum = 0x1400, 0x1000, 37, 21 # 2**-10 and 2**-11
@@ -53,13 +53,13 @@ class NativeTest < Minitest::Test
     Tempfile.create('citri-weights') do |f|
       f.write('01234567')
       f.flush
-      mapping = Citri::Engine::MuseGlimmer15::RX7900XTX::Weights.map_weights(f.fileno, f.size)
+      mapping = Citri::Engine::MuseGlimmer15::StrixHalo::Weights.map_weights(f.fileno, f.size)
       view = (mapping + 2) + 3
       GC.compact
       assert_equal '567', view[0, 3]
       assert_raises(RangeError) { view[2, 2] }
       assert_raises(IOError) { view[0, 1] = 'x' }
-      Citri::Engine::MuseGlimmer15::RX7900XTX::Weights.unmap_weights(mapping)
+      Citri::Engine::MuseGlimmer15::StrixHalo::Weights.unmap_weights(mapping)
       assert_raises(IOError) { view[0, 1] }
     end
   end

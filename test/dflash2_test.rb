@@ -1,9 +1,9 @@
 require 'minitest/autorun'
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/dflash2'
-require_relative '../lib/citri/engine/museglimmer15/rx7900xtx/sampling'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo/dflash2'
+require_relative '../lib/citri/engine/museglimmer15/strixhalo/sampling'
 
 class DFlash2Test < Minitest::Test
-  M = Citri::Engine::MuseGlimmer15::RX7900XTX
+  M = Citri::Engine::MuseGlimmer15::StrixHalo
 
   # A drafter whose proposal i is token 100+i, with the given confidences.
   class Drafter
