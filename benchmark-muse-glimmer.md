@@ -26,7 +26,19 @@ The same Q8_0 target was also run through llama.cpp's Vulkan backend (`build/lla
 | Python frozen | 470.8 / 7.35 | 375.8 / 7.31 |
 | Summary prompt | 288.9 / 7.63 | 226.5 / 7.70 |
 
-Citri's ordinary prefill was about 23-28% faster than llama.cpp Vulkan on these workloads; ordinary decode was within about 1%. Greedy continuations differed at near ties between the two engines, so the comparison is throughput-only. DFlash2 is not available through `bin/citri-bench llama`; the engine's DFlash2 decode rates above are not directly comparable to llama.cpp's ordinary decode.
+Citri's ordinary prefill was about 23-28% faster than llama.cpp Vulkan on these workloads; ordinary decode was within about 1%. Greedy continuations differed at near ties between the two engines, so the comparison is throughput-only. `bin/citri-bench llama` uses llama-completion, which does not expose speculative decoding; llama.cpp's upstream `llama-server` supports `--spec-type draft-dflash` and is compared below.
+
+### llama.cpp Vulkan draft-dflash comparison
+
+The upstream Vulkan build at `/usr/src/LLM/llama.cpp-upstream/build-vulkan/bin/llama-server` was run with the same Q8_0 target and Q8_0 DFlash2 drafter, `--spec-type draft-dflash`, `--spec-draft-n-max 15` (clamped to the draft's block size), `--spec-draft-ngl 99`, and batch 768 for the frozen prompts or batch 256 for the summary prompt. Requests went to `/v1/completions` with the same formatted prompts, 262,144-token context, greedy sampling, 64-token limit and `cache_prompt: false`. Runs were sequential.
+
+| Workload | Citri DFlash2 prefill / decode | llama.cpp draft-dflash prefill / decode | llama.cpp draft accepted |
+| --- | ---: | ---: | ---: |
+| English frozen | 449.9 / 46.72 | 378.9 / 32.96 | 56 of 96 |
+| Python frozen | 450.1 / 41.16 | 373.9 / 23.49 | 53 of 131 |
+| Summary prompt | 277.8 / 76.38 | 248.9 / 53.68 | 57 of 84 |
+
+Citri DFlash2 prefill was about 12-20% faster and decode about 42-75% faster than llama.cpp's draft-dflash on these workloads. The engine verifies a tree of up to fifteen proposals; llama.cpp's DFlash2 driver walks a chain of up to `--spec-draft-n-max` proposals. On the summary prompt, llama.cpp with `--spec-draft-n-max 7` measured 223.4 prefill / 24.55 decode tok/s and accepted 53 of 64 drafts; `n-max 15` is the closer comparison to the engine's up-to-fifteen proposals.
 
 Prefill batch width comes from the context capacity: for Q8_0 contexts of 4096 tokens or more, ordinary prefill uses batch 768 and verifier prefill batch 512; contexts of 64 to 4095 tokens use ordinary batch 256 and verifier batch 512. Prompt remainders are coalesced into 256/512-token tails, so short prompts in a large context use the 256-token matrix panels (`muse_matrix_f16_256` and `muse_matrix_f16_swiglu256`). Measured matrix variants on Strix Halo:
 
