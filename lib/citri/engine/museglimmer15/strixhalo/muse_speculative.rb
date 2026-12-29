@@ -4,7 +4,7 @@ require_relative 'muse_drafter'
 require_relative 'muse_sampling'
 require_relative 'dflash2'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   # Runs the Muse Glimmer drafter on the target's device. Committed rows
   # stay in the target's tap groups: the drafter gathers them on the GPU, so
   # they must be injected before the target's next run replaces them.
@@ -17,11 +17,13 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     # region:). slots: the SessionSlots, if there are several.
     def self.open(draft, target, capacity, verifier, lifetime: nil, graph: nil, region: nil, slots: nil)
       contexts, offsets = verifier.tap_sources.transpose
-      graph ||= MuseDrafter.new(draft, target, capacity, sources: offsets)
+      head_ctx, head_offset = verifier.head_source
+      graph ||= MuseDrafter.new(draft, target, capacity, sources: offsets, head_offset: head_offset)
       raise ArgumentError, "the drafter's sources are not the verifier's taps" unless graph.sources == offsets
+      raise ArgumentError, "the drafter's head offset is not the target head's" unless graph.head_offset == head_offset
       embedding = Weights::MappedRows.new(target.path, target.tensors.fetch('token_embd.weight'))
       lifetime&.defer { embedding.close }
-      graph.run(resident: true, shared: contexts, lifetime: lifetime, region: [region, slots]) do |ctx, arena, _|
+      graph.run(resident: true, shared: contexts + [head_ctx], lifetime: lifetime, region: [region, slots]) do |ctx, arena, _|
         yield new(graph, ctx, arena, embedding, slots)
       end
     ensure

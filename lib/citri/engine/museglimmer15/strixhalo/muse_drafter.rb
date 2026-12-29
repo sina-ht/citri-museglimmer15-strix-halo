@@ -1,7 +1,7 @@
 require_relative 'base'
 require_relative 'muse_glimmer'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   # Meta's DFlash2 drafter for Muse Glimmer, as llama.cpp's dflash2 graph
   # runs it, recorded as one sixteen-row prompt schedule. The schedule first
   # injects up to sixteen committed rows (target features, gathered from the
@@ -25,11 +25,13 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
     # scores the other eight, for a verification of sixteen rows.
     PROPOSALS = 7
     REST = BLOCK-1-PROPOSALS
-    attr_reader :gather, :inject_position, :anchor, :taps, :mask, :sources
+    attr_reader :gather, :inject_position, :anchor, :taps, :mask, :sources, :head_offset
 
     # sources: the word offsets of the five target taps (in tap order) in
-    # the arenas bound at bindings 1 to 5.
-    def initialize(draft, target, capacity, sources:)
+    # the arenas bound at bindings 1 to 5. head_offset: the target's output
+    # head weight offset in the arena bound at binding 6 (shared, not loaded
+    # into this drafter's arena).
+    def initialize(draft, target, capacity, sources:, head_offset:)
       meta = draft.metadata
       expected = { 'block_count' => LAYERS, 'block_size' => BLOCK, 'attention.causal' => 0, 'conv_kernel_size' => 2,
                    'selector_rank' => RANK, 'selector_top_k' => CANDIDATES, 'attention.key_length' => 128,
@@ -38,11 +40,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
              meta.fetch('dflash.target_layers').size == LAYERS && meta['dflash.attention.sliding_window_pattern'] == [1]*LAYERS
         raise ArgumentError, 'expected a Muse Glimmer DFlash2 drafter'
       end
-      other = draft.tensors.each_value.find { |t| TILES.key?(t.type) && t.type != 'Q4_K' }
-      raise ArgumentError, "the drafter's quantized matrices must be Q4_K: #{other.name} of #{draft.path} is #{other.type}" if other
+      other = draft.tensors.each_value.find { |t| TILES.key?(t.type) && !%w[Q4_K Q8_0].include?(t.type) }
+      raise ArgumentError, "the drafter's quantized matrices must be Q4_K or Q8_0: #{other.name} of #{draft.path} is #{other.type}" if other
       @target = target
       @sources = sources
       raise ArgumentError, 'expected five tap sources' unless sources.size == LAYERS
+      @head_offset = head_offset
       @taps = meta.fetch('dflash.target_layers')
       @mask = meta.fetch('tokenizer.ggml.mask_token_id')
       @vocab = target.tensors.fetch('output.weight').dims.last
@@ -142,14 +145,11 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
 
     def weight_row_bytes(t, expand) = expand ? t.dims.first*2 : super
 
-    # The output head is the target's.
+    # The output head is the target's, shared through binding 6.
     def weight(name)
       return super unless name == 'output.weight' && @layer.nil?
-      @head ||= begin
-        t = @target_head = @target.tensors.fetch(name)
-        @words = (@words + 15) & ~15
-        [reserve((weight_row_bytes(t, false)*@vocab+3)/4), t, false]
-      end
+      t = @target_head = @target.tensors.fetch(name)
+      [@head_offset, t, false]
     end
 
     def weight_model(tensor) = tensor.equal?(@target_head) ? @target : super
@@ -164,8 +164,6 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       end
       arena[(@input+@emb)*4, mask.bytesize*(BLOCK-1)] = mask*(BLOCK-1)
       @part_schedules.each_value { |base, params, _| arena[base*4, params.bytesize] = params }
-      offset, t, = @head
-      File.open(@target.path, 'rb') { |io| Weights.load(io, t, arena+offset*4, false, tile_words: weight_layout(t)) }
       File.open(@model.path, 'rb') do |io|
         [[@predecessor, 'selector_predecessor.weight'], [@successor, 'selector_successor.weight']].each do |at, name|
           Weights.load(io, @model.tensors.fetch(name), arena+at*4, false)
@@ -307,15 +305,17 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
       cols, = t.dims
       logits = reserve(8*@vocab)
       tables = %w[selector_predecessor selector_successor].map { |name| @model.tensors.fetch(name + '.weight') }
-      tables.each { |table| raise ArgumentError, "#{table.name} of #{@model.path} must be BF16, not #{table.type}" unless table.type == 'BF16' }
-      @predecessor, @successor = Array.new(2) { reserve(@vocab*RANK/2) }
+      tables.each { |table| raise ArgumentError, "#{table.name} of #{@model.path} must be BF16 or Q8_0, not #{table.type}" unless %w[BF16 Q8_0].include?(table.type) }
+      raise ArgumentError, 'selector tables must share one format' unless tables.map(&:type).uniq.size == 1
+      selector_format = tables.first.type == 'BF16' ? 0 : 1
+      @predecessor, @successor = tables.map { |table| reserve((Weights.row_size(table)*@vocab+3)/4) }
       result = alloc(@emb)
       before = 0
       [[0, PROPOSALS], [PROPOSALS, REST]].each do |first, rows|
         # One kernel reads the head once for up to eight rows, as
-        # verification does.
+        # verification does. The target's head is shared at binding 6.
         params = [0, @quantized.fetch(y)+(first+1)*10*cols/32, logits, cols, offset, 0, 0, 0, @table_offset, @vocab, 0, 0, rows]
-        kernel, group_rows = strips?(t) ? ['muse_rows8', 32] : ['muse_verify_rows8', 8]
+        kernel, group_rows = strips?(t) ? ['muse_rows8_head', 32] : ['muse_verify_rows8_head', 8]
         direct_variant(kernel, [projection_format(t), 0], params, @vocab/group_rows, 1)
         @rest_first = @dispatches.last if first.positive?
         lists = Array.new(2) { reserve(rows*((@vocab+255)/256)*CANDIDATES*2) }
@@ -328,7 +328,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
           break if groups == 1
           count, pass = groups*CANDIDATES, pass+1
         end
-        direct('muse_selector', [input, result+first*LATTICE_WORDS, @predecessor, @successor, gate, @anchor, first, before],
+        direct('muse_selector', [input, result+first*LATTICE_WORDS, @predecessor, @successor, gate, @anchor, first, before, selector_format],
                CANDIDATES*CANDIDATES, rows)
         before = input + (rows-1)*2*CANDIDATES
       end

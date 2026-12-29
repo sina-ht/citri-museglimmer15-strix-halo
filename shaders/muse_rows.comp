@@ -35,6 +35,12 @@ layout(binding=0,std430) buffer Arena { uint w[]; };
 layout(binding=0,std430) restrict readonly buffer Words { uint words[]; };
 // Weight tensors start 16-word aligned.
 layout(binding=0,std430) restrict readonly buffer Quads { uvec4 quads[]; };
+#ifdef DFLASH_TARGET_HEAD
+layout(binding=6,std430) readonly buffer HeadWords { uint head_words[]; };
+layout(binding=6,std430) restrict readonly buffer HeadQuads { uvec4 head_quads[]; };
+#define words head_words
+#define quads head_quads
+#endif
 layout(push_constant) uniform Params { uint x,qx,outvec,cols,a,b,residual,inv,tables,rows,stats,stats_stride,tokens; } p;
 #ifdef SWIGLU
 #define MATS 2

@@ -3,13 +3,14 @@ require_relative 'compute'
 require_relative 'weights'
 require_relative 'graph_prefill'
 
-class Citri::Engine::MuseGlimmer15::RX7900XTX
+class Citri::Engine::MuseGlimmer15::StrixHalo
   # Single-sequence text decode. Each instance records a consecutive group of layers.
   class Graph
     KERNELS = %w[decode attention_tile prepare].freeze
     attr_reader :input, :output, :position, :checkpoints, :ctx
     attr_writer :storage_bytes
     protected attr_reader :weights
+    def weight_offset(name) = @weights.fetch(name).first
 
     # split_temporaries: decode and verification (up to SPLIT_ROWS rows) get
     # their own placement of the batch-local temporaries, so that the

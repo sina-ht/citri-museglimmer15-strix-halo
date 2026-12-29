@@ -12,12 +12,31 @@ layout(local_size_x=128) in;
 layout(binding=0,std430) buffer Arena { uint w[]; };
 // x: candidate (id, logit) pairs per row; outvec: rows of 272 words;
 // predecessor/successor: table words; gate: 256 values per block position;
-// anchor: the word holding the anchor token.
-layout(push_constant) uniform Params { uint x,outvec,predecessor,successor,gate,anchor,first,before; } p;
+// anchor: the word holding the anchor token; format: 0 for BF16 tables,
+// 1 for Q8_0 tables (raw GGUF blocks).
+layout(push_constant) uniform Params { uint x,outvec,predecessor,successor,gate,anchor,first,before,format; } p;
 shared float partial[4];
 
 float readf(uint i) { return uintBitsToFloat(w[i]); }
 vec2 bf(uint word) { return uintBitsToFloat(uvec2(word<<16,word&0xffff0000u)); }
+
+// Two weights of a table row at columns 2*lane and 2*lane+1. BF16 rows are
+// 128 words; Q8_0 rows are eight blocks of 34 bytes (272 bytes = 68 words).
+vec2 table_pair(uint base, uint row, uint lane) {
+    if(p.format==0) return bf(w[base+row*128+lane]);
+    uint row_off=row*272, col=lane*2, block=col/32;
+    uint block_off=row_off+block*34;
+    uint a=w[base+block_off/4];
+    uint scale_word=(block_off&2)==0 ? a : (a>>16)|(w[base+block_off/4+1]<<16);
+    float scale=unpackHalf2x16(scale_word).x;
+    uint off0=block_off+2+col%32, off1=off0+1;
+    uint b0=(w[base+off0/4]>>(8*(off0%4)))&255u;
+    uint b1=(w[base+off1/4]>>(8*(off1%4)))&255u;
+    int q0=int(b0), q1=int(b1);
+    if(q0>=128) q0-=256;
+    if(q1>=128) q1-=256;
+    return vec2(scale*float(q0),scale*float(q1));
+}
 
 void main() {
     uint lane=gl_LocalInvocationIndex, group=gl_WorkGroupID.x, row=gl_WorkGroupID.y;
@@ -25,7 +44,7 @@ void main() {
     uint id=w[p.x+32*row+2*succ];
     uint prev=row>0 ? w[p.x+32*(row-1)+2*pred] : p.first>0 ? w[p.before+2*pred] : w[p.anchor];
     vec2 gate=vec2(readf(p.gate+pos*256+2*lane),readf(p.gate+pos*256+2*lane+1));
-    float v=subgroupAdd(dot(bf(w[p.predecessor+prev*128+lane])*gate,bf(w[p.successor+id*128+lane])));
+    float v=subgroupAdd(dot(table_pair(p.predecessor,prev,lane)*gate,table_pair(p.successor,id,lane)));
     if(gl_SubgroupInvocationID==0) partial[gl_SubgroupID]=v;
     barrier();
     if(lane==0) {

@@ -41,6 +41,10 @@ spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4464],
 #endif
 layout(local_size_x=32*WAVES) in;
 layout(binding=0,std430) buffer Arena { uint w[]; };
+#ifdef DFLASH_TARGET_HEAD
+layout(binding=6,std430) readonly buffer TargetHead { uint head_words[]; };
+#define WEIGHT_DATA head_words
+#endif
 layout(push_constant) uniform Params { uint x,qx,outvec,cols,a,b,residual,inv,tables,rows,stats,stats_stride,tokens; } p;
 layout(constant_id=0) const uint format=44;
 #include "tile_dot.glsl"
